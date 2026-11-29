@@ -13,8 +13,10 @@ JSON 은 도구(`knowledge.*`)가 읽고, 마크다운은 사람이 읽거나 �
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import time
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +27,20 @@ from .contracts import SCHEMA_VERSION, Card, Segment, SourceDoc
 
 #: 아카이브 파일에서 본문이 시작하는 줄 (프론트매터 7줄 다음)
 ARCHIVE_BODY_LINE = 8
+
+
+def _replace_dir_safe(src: Path, dst: Path, *, retries: int = 8) -> None:
+    """Windows Defender · 인덱서 등의 일시적 핸들 락([WinError 5])을 견디며 폴더를 교체한다."""
+    delay = 0.15
+    for attempt in range(retries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt >= retries - 1:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 1.6, 1.5)
 
 
 def slugify(text: str, limit: int = 48) -> str:
@@ -186,10 +202,20 @@ def write_deck(
 
     backup = deck_dir.with_name(deck_dir.name + ".old")
     if backup.exists():
-        shutil.rmtree(backup)
-    if deck_dir.exists():
-        deck_dir.replace(backup)
-    staging.replace(deck_dir)
+        shutil.rmtree(backup, ignore_errors=True)
+    try:
+        if deck_dir.exists():
+            _replace_dir_safe(deck_dir, backup)
+        _replace_dir_safe(staging, deck_dir)
+    except BaseException:
+        # 교체 실패 시 이전 빌드 복구 및 임시 staging 폴더 정리 (볼트에 잔여 파일이 남지 않게)
+        if not deck_dir.exists() and backup.exists():
+            try:
+                _replace_dir_safe(backup, deck_dir)
+            except OSError:
+                pass
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
     if backup.exists():
         shutil.rmtree(backup, ignore_errors=True)
 

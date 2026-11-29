@@ -67,17 +67,49 @@ def test_upload_binary_keeps_bytes_and_numbers_duplicates(tmp_path: Path) -> Non
 def test_atomic_folder_swap_emits_nested_children(tmp_path: Path, monkeypatch) -> None:
     repo = LocalVaultRepository(tmp_path)
     root = repo._get_vault_root(DEFAULT_VAULT_ID)
-    build_dir = root / "guide.kdeck" / "build"
-    (build_dir / "cards").mkdir(parents=True, exist_ok=True)
-    (build_dir / "index.md").write_text("# guide", encoding="utf-8")
-    (build_dir / "cards" / "C-01-01.md").write_text("# card 1", encoding="utf-8")
+    imported_dir = root / "notes" / "imported"
+    (imported_dir / "sub").mkdir(parents=True, exist_ok=True)
+    (imported_dir / "index.md").write_text("# guide", encoding="utf-8")
+    (imported_dir / "sub" / "doc-1.md").write_text("# doc 1", encoding="utf-8")
 
-    # write_deck 의 build.building → build 교체 시 watchfiles 는 build 폴더 단일 added 이벤트만 줄 수 있다
-    events = _collect(repo, monkeypatch, [{(Change.added, str(build_dir))}])
+    # 원자적 폴더 스왑 시 watchfiles 는 상위 폴더 단일 added 이벤트만 줄 수 있다
+    events = _collect(repo, monkeypatch, [{(Change.added, str(imported_dir))}])
     paths = [ev["path"] for ev in events if ev["type"] == "create"]
-    assert "guide.kdeck/build" in paths
-    assert "guide.kdeck/build/index.md" in paths
-    assert "guide.kdeck/build/cards" in paths
-    assert "guide.kdeck/build/cards/C-01-01.md" in paths
+    assert "notes/imported" in paths
+    assert "notes/imported/index.md" in paths
+    assert "notes/imported/sub" in paths
+    assert "notes/imported/sub/doc-1.md" in paths
     # 부모 폴더가 자식 파일보다 먼저 방출되어야 탐색기 트리가 어긋나지 않는다
-    assert paths.index("guide.kdeck/build/cards") < paths.index("guide.kdeck/build/cards/C-01-01.md")
+    assert paths.index("notes/imported/sub") < paths.index("notes/imported/sub/doc-1.md")
+
+
+def test_kdeck_build_artifacts_are_excluded_from_tree_and_watch(tmp_path: Path, monkeypatch) -> None:
+    repo = LocalVaultRepository(tmp_path)
+    root = repo._get_vault_root(DEFAULT_VAULT_ID)
+    kdeck_dir = root / "guide.kdeck"
+    (kdeck_dir / "build" / "cards").mkdir(parents=True, exist_ok=True)
+    (kdeck_dir / "build.building" / "cards").mkdir(parents=True, exist_ok=True)
+    (kdeck_dir / "kdeck.json").write_text('{"id":"d1"}', encoding="utf-8")
+    (kdeck_dir / "build" / "cards" / "C-01-01.md").write_text("# card 1", encoding="utf-8")
+    (kdeck_dir / "build.building" / "cards" / "C-01-02.md").write_text("# card 2", encoding="utf-8")
+
+    tree = repo.get_tree(DEFAULT_VAULT_ID, include_contents=True)
+    entry_paths = {e.path for e in tree.entries}
+    assert "guide.kdeck" in entry_paths
+    assert "guide.kdeck/kdeck.json" in entry_paths
+    assert not any("/build" in p for p in entry_paths)
+    assert not any("/build" in p for p in tree.files)
+
+    events = _collect(
+        repo,
+        monkeypatch,
+        [
+            {
+                (Change.added, str(kdeck_dir / "kdeck.json")),
+                (Change.added, str(kdeck_dir / "build")),
+                (Change.added, str(kdeck_dir / "build.building" / "cards" / "C-01-02.md")),
+            }
+        ],
+    )
+    ev_paths = [ev["path"] for ev in events]
+    assert ev_paths == ["guide.kdeck/kdeck.json"]

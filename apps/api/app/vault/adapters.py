@@ -77,6 +77,23 @@ IGNORED_FILE_NAMES: frozenset[str] = frozenset(
     }
 )
 
+# `*.kdeck` 폴더 안의 빌드 산출물(수백~수천 개 내부 카드/세그먼트/임시 폴더)은
+# 볼트 트리(`/tree`)와 실시간 SSE 워처에서 제외해 브라우저 프리징 및 Windows 파일 핸들 락을 막는다.
+KDECK_INTERNAL_DIR_NAMES: frozenset[str] = frozenset(
+    {
+        "build",
+        "build.building",
+        "build.old",
+    }
+)
+
+
+def _is_kdeck_internal_parts(parts: list[str] | tuple[str, ...]) -> bool:
+    for idx in range(len(parts) - 1):
+        if parts[idx].lower().endswith(".kdeck") and parts[idx + 1] in KDECK_INTERNAL_DIR_NAMES:
+            return True
+    return False
+
 TEXT_EXTENSIONS: frozenset[str] = frozenset(
     {
         "md",
@@ -488,14 +505,16 @@ class LocalVaultRepository:
         files: dict[str, str] = {}
 
         for dirpath, dirnames, filenames in os.walk(root):
-            # 무시 폴더는 아예 탐색하지 않음 (.vibedoc 표준 설정 폴더는 VaultPort용으로 노출하되 Explorer UI가 숨김)
+            cur_dir = Path(dirpath)
+            in_kdeck_dir = cur_dir.name.lower().endswith(".kdeck")
+            # 무시 폴더 및 `.kdeck` 내부 빌드 산출물(`build`, `build.building`, `build.old`)은 탐색하지 않음
             dirnames[:] = sorted(
                 d
                 for d in dirnames
                 if d not in IGNORED_DIR_NAMES
                 and (d == VIBEDOC_SETTINGS_DIR or not d.startswith("."))
+                and not (in_kdeck_dir and d in KDECK_INTERNAL_DIR_NAMES)
             )
-            cur_dir = Path(dirpath)
             if cur_dir != root:
                 entries.append(_node_dto_from_path(root, cur_dir))
             for fname in sorted(filenames):
@@ -883,6 +902,8 @@ class LocalVaultRepository:
             except ValueError:
                 return False
             parts = rel.split("/")
+            if _is_kdeck_internal_parts(parts):
+                return False
             for part in parts:
                 if (
                     part in IGNORED_DIR_NAMES
@@ -917,7 +938,7 @@ class LocalVaultRepository:
                         rel = target.resolve().relative_to(root).as_posix()
                     except ValueError:
                         continue
-                    if rel in emitted_paths:
+                    if rel in emitted_paths or _is_kdeck_internal_parts(rel.split("/")):
                         continue
                     if self._is_self_echo(vault_id, rel, subscriber_client_id):
                         continue

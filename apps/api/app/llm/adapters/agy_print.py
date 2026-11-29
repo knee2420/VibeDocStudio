@@ -20,6 +20,33 @@ from ..models import OneShotResult
 
 logger = logging.getLogger(__name__)
 
+_EFFORT_SUFFIXES = ("-xhigh", "-high", "-medium", "-low")
+_EFFORT_SWAP_BASES = frozenset({
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-argon",
+    "gemini-3.8-flash",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+})
+
+
+def resolve_model_and_effort(model: str, effort: Optional[str]) -> tuple[str, Optional[str]]:
+    """agy CLI 는 모델 ID에 `-low/-medium/-high/-xhigh` 가 이미 들어 있으면 `--effort` 와 충돌한다.
+    지원 패밀리면 접미사를 원하는 effort 로 치환하고, 그렇지 않으면 `--effort` 를 생략한다.
+    """
+    if not effort:
+        return model, None
+    lower = model.lower()
+    for suffix in _EFFORT_SUFFIXES:
+        if lower.endswith(suffix):
+            base = model[: -len(suffix)]
+            if base.lower() in _EFFORT_SWAP_BASES:
+                return f"{base}-{effort}", None
+            return model, None
+    return model, effort
+
 
 def _envelope(stdout: str) -> Optional[dict[str, Any]]:
     found = None
@@ -59,9 +86,10 @@ def run_agy_print(
     try:
         prompt_file = tmp / "prompt.txt"
         prompt_file.write_text(prompt, encoding="utf-8")
-        cmd = [executable, "--dangerously-skip-permissions", "--disable-slash-commands", "--output-format", "json", "--model", model]
-        if effort:
-            cmd += ["--effort", effort]
+        resolved_model, resolved_effort = resolve_model_and_effort(model, effort)
+        cmd = [executable, "--dangerously-skip-permissions", "--disable-slash-commands", "--output-format", "json", "--model", resolved_model]
+        if resolved_effort:
+            cmd += ["--effort", resolved_effort]
         if schema is not None:
             schema_file = tmp / "schema.json"
             schema_file.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")

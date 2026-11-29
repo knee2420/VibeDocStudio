@@ -204,3 +204,13 @@ def test_partial_json_recovery_and_stage_detail_roundtrip():
     # 완료 시 stage_detail 이 비어 있으면 직렬화에서 생략된다
     deck.stage_detail = {}
     assert "stageDetail" not in deck.to_dict()
+
+
+def test_resolve_model_and_effort_avoids_agy_cli_conflict():
+    from app.llm.adapters.agy_print import resolve_model_and_effort
+
+    assert resolve_model_and_effort("gemini-4-hydrogen-medium", "low") == ("gemini-4-hydrogen-low", None)
+    assert resolve_model_and_effort("gemini-3.8-flash-high", "low") == ("gemini-3.8-flash-low", None)
+    assert resolve_model_and_effort("gpt-oss-120b-medium", "low") == ("gpt-oss-120b-medium", None)
+    assert resolve_model_and_effort("gemini-4-hydrogen", "low") == ("gemini-4-hydrogen", "low")
+    assert resolve_model_and_effort("gemini-4-hydrogen-medium", None) == ("gemini-4-hydrogen-medium", None)
