@@ -19,7 +19,7 @@ import {
 } from "@vibe/ai-kernel";
 import coreSettings from "@vibe/harness-packs/core/settings.json";
 import type { VaultPort } from "@vibe/vault-core";
-import { getAllGroups, type WorkspaceLayoutStore } from "@vibe/workspace-layout/core";
+import { getAllGroups, TAB_GROUP_COLORS, type WorkspaceLayoutStore } from "@vibe/workspace-layout/core";
 import { VIBE_VAULT_PATHS_MIME, type FileExplorerStore } from "@vibe/file-explorer/core";
 import { isRefPath } from "@vibe/ref-canvas/core";
 import { setMediaSrcResolver } from "@vibe/slot-canvas";
@@ -39,10 +39,14 @@ import {
   folderRef,
   projectDocPaths,
   readVDoc,
+  resolveSelectedTabPaths,
   resourceMountPayload,
   scopeContextRef,
   SCOPE_CONTEXT_KIND,
   type ActiveResourceViewerState,
+  type OpenTabGroupSummary,
+  type OpenTabItemSummary,
+  type OpenTabsSnapshot,
   type V2AiEnv,
   type V2TextSelection,
 } from "./contexts";
@@ -326,6 +330,71 @@ export function createV2AiWorkspace(deps: V2AiWorkspaceDeps): V2AiWorkspace {
     return lastDocPath;
   };
 
+  const getOpenTabs = (): OpenTabsSnapshot => {
+    const state = deps.layout.getState();
+    const activeTab = state.getActiveTab();
+    const activeTabId = activeTab?.id ?? null;
+    const activePath = activeTab?.resourceId ?? null;
+    const activeTabGroupId =
+      activeTab?.tabGroupId && state.tabGroups[activeTab.tabGroupId] ? activeTab.tabGroupId : null;
+
+    const groupTabsMap = new Map<string, OpenTabItemSummary[]>();
+    const groupOrder: string[] = [];
+    const seenInGroup = new Map<string, Set<string>>();
+    const ungrouped: OpenTabItemSummary[] = [];
+    const seenUngrouped = new Set<string>();
+
+    for (const pane of getAllGroups(state.root)) {
+      for (const tab of pane.tabs) {
+        if (!tab.resourceId) continue;
+        const gid = tab.tabGroupId && state.tabGroups[tab.tabGroupId] ? tab.tabGroupId : undefined;
+        const item: OpenTabItemSummary = {
+          tabId: tab.id,
+          path: tab.resourceId,
+          title: tab.title,
+          viewType: tab.viewType,
+          active: tab.id === activeTabId,
+          ...(gid ? { tabGroupId: gid } : {}),
+        };
+        if (gid) {
+          let seen = seenInGroup.get(gid);
+          if (!seen) {
+            seen = new Set<string>();
+            seenInGroup.set(gid, seen);
+            groupTabsMap.set(gid, []);
+            groupOrder.push(gid);
+          }
+          if (seen.has(tab.resourceId)) continue;
+          seen.add(tab.resourceId);
+          groupTabsMap.get(gid)!.push(item);
+        } else {
+          if (seenUngrouped.has(tab.resourceId)) continue;
+          seenUngrouped.add(tab.resourceId);
+          ungrouped.push(item);
+        }
+      }
+    }
+
+    const groups: OpenTabGroupSummary[] = groupOrder.map((gid) => {
+      const meta = state.tabGroups[gid];
+      const colorHex = TAB_GROUP_COLORS[meta.color]?.hex ?? "#8a5cf5";
+      return {
+        id: gid,
+        title: meta.title,
+        color: colorHex,
+        active: gid === activeTabGroupId,
+        tabs: groupTabsMap.get(gid) ?? [],
+      };
+    });
+
+    return {
+      groups,
+      ungrouped,
+      activeTabPath: activePath,
+      activeTabGroupId,
+    };
+  };
+
   const env: V2AiEnv = {
     vault: deps.vault,
     vaultId: deps.vault.id,
@@ -336,6 +405,7 @@ export function createV2AiWorkspace(deps: V2AiWorkspaceDeps): V2AiWorkspace {
     activeTabPath,
     textSelection: deps.getTextSelection,
     getActiveResourceViewer: deps.getActiveResourceViewer,
+    getOpenTabs,
     explorerSelection: () => [...deps.explorer.getState().selectedPaths],
     docs: deps.docs,
     apiBaseUrl: deps.apiBaseUrl,
@@ -349,6 +419,8 @@ export function createV2AiWorkspace(deps: V2AiWorkspaceDeps): V2AiWorkspace {
   });
   const deckFocusPaths = (): string[] => {
     const out: string[] = [];
+    // 선택된 열린 탭(활성 탭 그룹 또는 수동 체크 탭)을 최우선으로 매칭한다
+    out.push(...resolveSelectedTabPaths(env));
     const viewer = deps.getActiveResourceViewer?.();
     if (viewer?.path) out.push(viewer.path);
     const tab = activeTabPath();

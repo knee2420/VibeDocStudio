@@ -66,6 +66,30 @@ export interface ActiveResourceViewerState {
   readonly marks: readonly ActiveResourceMarkSummary[];
 }
 
+export interface OpenTabItemSummary {
+  readonly tabId: string;
+  readonly path: string;
+  readonly title: string;
+  readonly viewType: string;
+  readonly active: boolean;
+  readonly tabGroupId?: string;
+}
+
+export interface OpenTabGroupSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly color: string;
+  readonly active: boolean;
+  readonly tabs: readonly OpenTabItemSummary[];
+}
+
+export interface OpenTabsSnapshot {
+  readonly groups: readonly OpenTabGroupSummary[];
+  readonly ungrouped: readonly OpenTabItemSummary[];
+  readonly activeTabPath: string | null;
+  readonly activeTabGroupId: string | null;
+}
+
 export interface V2TextSelection {
   readonly resourceId: string;
   readonly text?: string;
@@ -92,6 +116,8 @@ export interface V2AiEnv {
   textSelection(): V2TextSelection | null;
   /** 현재 열려 있는 PDF / 이미지 뷰어 상태 및 화면 마킹 목록 */
   getActiveResourceViewer?(): ActiveResourceViewerState | null;
+  /** 현재 열린 워크스페이스 탭(그룹별 + 단독 탭) 스냅샷 */
+  getOpenTabs?(): OpenTabsSnapshot;
   /** 탐색기에서 고른 파일 · 폴더 (여러 개 가능). */
   explorerSelection?(): readonly string[];
   /** 경로별 `.vdoc` 캐시 — 있으면 다시 파싱하지 않는다. */
@@ -723,6 +749,111 @@ export function workbenchPayload(env: V2AiEnv): Record<string, unknown> | null {
   };
 }
 
+/**
+ * 설정바의 '열린 탭(Group / 단독 탭)' 규칙에 따라 이번 메시지에 자동 첨부할 열린 탭 경로 목록을 계산한다.
+ * - `active-group`: 현재 활성 탭 그룹의 모든 탭(그룹 밖이면 현재 활성 탭)을 자동 추적
+ * - `manual`: 사용자가 체크한 탭 중 현재 열려 있는 탭만 유지
+ * - `off`: 첨부 안 함
+ */
+export function resolveSelectedTabPaths(env: Pick<V2AiEnv, "store" | "getOpenTabs">): string[] {
+  const snap = env.getOpenTabs?.();
+  if (!snap) return [];
+  const s = env.store.getState();
+  if (s.tabContextMode === "off") return [];
+  const openSet = new Set<string>();
+  for (const g of snap.groups) for (const t of g.tabs) openSet.add(t.path);
+  for (const t of snap.ungrouped) openSet.add(t.path);
+  if (openSet.size === 0) return [];
+  if (s.tabContextMode === "active-group") {
+    if (snap.activeTabGroupId) {
+      const grp = snap.groups.find((g) => g.id === snap.activeTabGroupId);
+      if (grp) return [...new Set(grp.tabs.map((t) => t.path))];
+    }
+    return snap.activeTabPath && openSet.has(snap.activeTabPath) ? [snap.activeTabPath] : [];
+  }
+  return [...new Set(s.selectedTabPaths.filter((p) => openSet.has(p)))];
+}
+
+function openTabContextRef(env: V2AiEnv, path: string, groupTitle?: string): ContextRef | null {
+  if (!path || !env.vault.exists(path)) return null;
+  const groupTag = groupTitle ? `${groupTitle} · ` : "";
+  if (isImageFilePath(path)) {
+    const img = imageVaultRef(env, path);
+    return { ...img, id: `tab:${path}`, hint: `${groupTag}열린 탭 이미지` };
+  }
+  if (isVDocPath(path)) {
+    const doc = readVDoc(env, path);
+    if (doc) {
+      return { ...docRef(doc, path), id: `tab:${path}`, hint: `${groupTag}열린 탭 문서` };
+    }
+  }
+  if (isOutlinePath(path)) {
+    const ol = readOutline(env, path);
+    const isActive = env.activeTabPath() === path;
+    const roleNote = isActive
+      ? "\n[역할: 열린 탭(활성) .outline — ol_read · ol_propose_patch 로 Staged 수정 제안을 바로 올릴 수 있음]"
+      : "\n[역할: 열린 탭 .outline — ol_map · ol_read 로 참고하거나 ol_propose_patch 로 수정 제안 가능]";
+    return {
+      kind: "file",
+      id: `tab:${path}`,
+      label: basename(path),
+      hint: `${groupTag}열린 탭 아웃라인`,
+      content: ol ? `${renderCompactOutlineMap(path, ol, 5)}${roleNote}` : `[열린 탭 아웃라인] ${path}${roleNote}`,
+      access: "write",
+      role: isActive ? "target" : "reference",
+      meta: { path, entityKind: "open-tab", ...(groupTitle ? { tabGroup: groupTitle } : {}) },
+    };
+  }
+  if (isRefPath(path)) {
+    return {
+      kind: "reference",
+      id: `tab:${path}`,
+      label: basename(path),
+      hint: `${groupTag}열린 탭 레퍼런스`,
+      content: `[열린 탭 레퍼런스] ${path}\n${referenceText(env.vault, path, 4000)}`,
+      access: "read",
+      role: "reference",
+      meta: { path, entityKind: "open-tab", ...(groupTitle ? { tabGroup: groupTitle } : {}) },
+    };
+  }
+  if (TEXT_EXT.test(path)) {
+    let body = "";
+    try {
+      body = env.vault.read(path);
+    } catch {
+      body = "";
+    }
+    return {
+      kind: "file",
+      id: `tab:${path}`,
+      label: basename(path),
+      hint: `${groupTag}열린 탭 파일`,
+      content: `[열린 탭 파일] ${path}\n${clip(body, 8000) || "(읽지 못했거나 아직 내려받지 않은 파일)"}`,
+      access: "read",
+      role: "reference",
+      meta: { path, entityKind: "open-tab", ...(groupTitle ? { tabGroup: groupTitle } : {}) },
+    };
+  }
+  // PDF · DOCX · HWPX 등 바이너리 자료 탭
+  const isPdf = /\.pdf$/i.test(path);
+  return {
+    kind: "file",
+    id: `tab:${path}`,
+    label: basename(path),
+    hint: `${groupTag}열린 탭 ${isPdf ? "PDF 자료" : "자료"}`,
+    content: [
+      `[열린 탭 자료] ${path}${groupTitle ? ` (그룹: ${groupTitle})` : ""}`,
+      "- 사용자가 AI 컨텍스트로 선택한 열린 탭 파일이다.",
+      isPdf
+        ? "- 원문 확인: 연결된 지식 덱(knowledge.*) 또는 ws_read_pdf 로 읽고, 화면 직접 표시는 resource.mark 를 사용한다."
+        : "- 원문 확인: ws_read / ws_stat 등 리소스 도구로 확인한다.",
+    ].join("\n"),
+    access: "read",
+    role: "reference",
+    meta: { path, entityKind: "open-tab", ...(groupTitle ? { tabGroup: groupTitle } : {}) },
+  };
+}
+
 /** 고른 볼트 폴더 · 외부 폴더(+ 이번 턴 명시 `@폴더`) → studio `resource-mount` 와 같은 페이로드. */
 export function resourceMountPayload(
   env: V2AiEnv,
@@ -747,6 +878,13 @@ export function resourceMountPayload(
       if (seen.has(id)) continue;
       seen.add(id);
       roots.push({ id, path: abs, title: basename(abs.replace(/\\/g, "/")) || abs, kind: "dir" });
+    }
+    // 열린 탭 컨텍스트에 포함된 PDF/바이너리 자료의 상위 폴더도 자동 마운트해 ws_read_pdf 가 바로 읽을 수 있게 한다
+    for (const tabPath of resolveSelectedTabPaths(env)) {
+      if (!TEXT_EXT.test(tabPath) && !isVDocPath(tabPath) && !isRefPath(tabPath)) {
+        const parent = dirname(tabPath);
+        if (parent) addVaultFolder(parent);
+      }
     }
   }
   for (const rel of extraVaultFolders) addVaultFolder(rel);
@@ -957,6 +1095,27 @@ export function createV2ContextProviders(env: V2AiEnv): ContextProvider[] {
             role: "reference",
           },
         ];
+      },
+    },
+    {
+      id: "open-tabs",
+      label: "열린 탭",
+      auto: true,
+      current: () => {
+        const snap = env.getOpenTabs?.();
+        if (!snap) return [];
+        const selected = resolveSelectedTabPaths(env);
+        if (selected.length === 0) return [];
+        const groupTitleByPath = new Map<string, string>();
+        for (const g of snap.groups) {
+          for (const t of g.tabs) groupTitleByPath.set(t.path, g.title);
+        }
+        const refs: ContextRef[] = [];
+        for (const p of selected.slice(0, 10)) {
+          const ref = openTabContextRef(env, p, groupTitleByPath.get(p));
+          if (ref) refs.push(ref);
+        }
+        return refs;
       },
     },
     {

@@ -1,8 +1,18 @@
 import React, { useMemo, useState } from "react";
-import { BookOpen, Check, ChevronDown, ChevronRight, Crosshair, Folder, FolderOpen, Plus, Trash2, X } from "lucide-react";
+import { BookOpen, Check, ChevronDown, ChevronRight, Crosshair, FileText, Folder, FolderOpen, Layers, Minus, Plus, Trash2, X } from "lucide-react";
 import { useStore } from "zustand";
 
-import { activeOutlinePath, currentOutlineScope, currentScope, listReferences, readOutline, readVDoc } from "@vibe/ai-vault";
+import {
+  activeOutlinePath,
+  currentOutlineScope,
+  currentScope,
+  listReferences,
+  readOutline,
+  readVDoc,
+  resolveSelectedTabPaths,
+  type OpenTabItemSummary,
+  type OpenTabsSnapshot,
+} from "@vibe/ai-vault";
 import type { V2AiWorkspace } from "@vibe/ai-vault";
 import type { OutlineScopeMode, ScopeMode } from "@vibe/ai-scope";
 import { collectOutlineResources } from "@vibe/outline-sync";
@@ -11,15 +21,16 @@ import { isOutlinePath } from "@vibe/vault-formats";
 import { DeckSkillStrip } from "./DeckSkillStrip";
 
 /**
- * v2 Composer 설정바 — studio `ComposerSettingsBar` 의 세 슬롯(레퍼런스 · 리소스 · 범위)을 볼트 모델로.
+ * v2 Composer 설정바 — 네 슬롯(열린 탭 · 범위 · 레퍼런스 · 리소스)을 볼트 · 탭 그룹 모델로.
+ *   열린 탭: Chrome 탭 그룹(Group 1/2…) + 그룹 외 단독 탭을 자동 추적하거나 수동 체크해 매 메시지에 포함
  *   레퍼런스: 볼트의 `.ref` 파일을 켜고 끈다 (라이브러리 연결이면 서버가 원문을 직접 읽는다)
  *   리소스: 볼트 폴더 · 외부 폴더(절대 경로)를 마운트한다 — AI 가 직접 찾아 읽는다
  *   범위: 문서 끔 · 선택만 · 이 페이지 · 문서 전체
  */
-type Slot = "references" | "resources" | "scope" | null;
+type Slot = "tabs" | "references" | "resources" | "scope" | null;
 
 const chipCls = (active: boolean) =>
-  `flex min-w-0 flex-1 items-center gap-1 rounded-md border px-2 py-1 text-left text-[11px] transition-colors ${
+  `flex min-w-0 items-center gap-1 rounded-md border px-2 py-1 text-left text-[11px] transition-colors ${
     active ? "border-violet-300 bg-violet-50 text-violet-800" : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
   }`;
 
@@ -28,6 +39,32 @@ export const V2ComposerSettingsBar: React.FC<{ readonly ai: V2AiWorkspace; reado
   const s = useStore(ai.store);
   const refs = useMemo(() => listReferences(ai.env), [ai, s.referencePaths, s.loadedRevision, revision]); // eslint-disable-line react-hooks/exhaustive-deps
   const enabledRefs = refs.filter((r) => r.enabled);
+  const openTabs = useMemo<OpenTabsSnapshot>(
+    () => ai.env.getOpenTabs?.() ?? { groups: [], ungrouped: [], activeTabPath: null, activeTabGroupId: null },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ai, revision, s.tabContextMode, s.selectedTabPaths]
+  );
+  const selectedTabPaths = useMemo(
+    () => resolveSelectedTabPaths(ai.env),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ai, openTabs, s.tabContextMode, s.selectedTabPaths]
+  );
+  const totalOpenTabCount = useMemo(() => {
+    const set = new Set<string>();
+    for (const g of openTabs.groups) for (const t of g.tabs) set.add(t.path);
+    for (const t of openTabs.ungrouped) set.add(t.path);
+    return set.size;
+  }, [openTabs]);
+  const activeTabGroup = useMemo(
+    () => openTabs.groups.find((g) => g.id === openTabs.activeTabGroupId) ?? null,
+    [openTabs]
+  );
+  const tabChipLabel =
+    s.tabContextMode === "off"
+      ? "열린 탭 끔"
+      : s.tabContextMode === "active-group" && activeTabGroup
+        ? `탭 · ${activeTabGroup.title} (${selectedTabPaths.length})`
+        : `열린 탭 ${selectedTabPaths.length}/${totalOpenTabCount}`;
   const path = ai.env.activeDocPath();
   const doc = readVDoc(ai.env, path);
   const tab = ai.env.activeTabPath();
@@ -41,7 +78,31 @@ export const V2ComposerSettingsBar: React.FC<{ readonly ai: V2AiWorkspace; reado
   return (
     <div data-testid="v2-composer-settings-bar" className="relative border-t border-slate-200 bg-slate-50 px-2 py-1.5">
       <DeckSkillStrip ai={ai} revision={revision} />
-      <div className="flex items-center gap-1">
+      <div className="grid grid-cols-2 gap-1">
+        <button
+          type="button"
+          data-testid="v2-slot-tabs"
+          className={chipCls(open === "tabs" || (s.tabContextMode !== "off" && selectedTabPaths.length > 0))}
+          onClick={() => setOpen(open === "tabs" ? null : "tabs")}
+          title={
+            s.tabContextMode === "active-group"
+              ? "열린 탭 (활성 그룹 자동 추적 중) — 클릭해 그룹·단독 탭을 선택하거나 전환"
+              : "열린 탭 (그룹 · 단독 탭) — 체크한 탭을 매 메시지에 자동 포함"
+          }
+        >
+          {s.tabContextMode === "active-group" && activeTabGroup ? (
+            <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: activeTabGroup.color }} />
+          ) : (
+            <Layers className="h-3 w-3 shrink-0" />
+          )}
+          <span className="truncate">{tabChipLabel}</span>
+          <ChevronDown className="ml-auto h-3 w-3 shrink-0 opacity-60" />
+        </button>
+        <button type="button" data-testid="v2-slot-scope" className={chipCls(open === "scope")} onClick={() => setOpen(open === "scope" ? null : "scope")} title={scopeLabel}>
+          <Crosshair className="h-3 w-3 shrink-0" />
+          <span className="truncate">{scopeLabel}</span>
+          <ChevronDown className="ml-auto h-3 w-3 shrink-0 opacity-60" />
+        </button>
         <button type="button" data-testid="v2-slot-references" className={chipCls(open === "references" || enabledRefs.length > 0)} onClick={() => setOpen(open === "references" ? null : "references")} title="레퍼런스 (.ref) — 결정 궤적, 사실 근거 아님">
           <BookOpen className="h-3 w-3 shrink-0" />
           <span className="truncate">레퍼런스 {enabledRefs.length}/{refs.length}</span>
@@ -52,21 +113,19 @@ export const V2ComposerSettingsBar: React.FC<{ readonly ai: V2AiWorkspace; reado
           <span className="truncate">{s.sourcesOn ? `리소스 ${resourceCount}곳` : "리소스 끔"}</span>
           <ChevronDown className="ml-auto h-3 w-3 shrink-0 opacity-60" />
         </button>
-        <button type="button" data-testid="v2-slot-scope" className={chipCls(open === "scope")} onClick={() => setOpen(open === "scope" ? null : "scope")} title={scopeLabel}>
-          <Crosshair className="h-3 w-3 shrink-0" />
-          <span className="truncate">{scopeLabel}</span>
-          <ChevronDown className="ml-auto h-3 w-3 shrink-0 opacity-60" />
-        </button>
       </div>
 
       {open && (
         <div className="absolute bottom-full left-2 right-2 z-50 mb-1 max-h-[420px] overflow-y-auto rounded-lg border border-slate-200 bg-white p-2 text-[12px] text-slate-700 shadow-xl">
           <div className="mb-1.5 flex items-center justify-between">
-            <span className="font-semibold text-slate-800">{open === "references" ? "레퍼런스" : open === "resources" ? "리소스" : "고칠 범위"}</span>
+            <span className="font-semibold text-slate-800">
+              {open === "tabs" ? "열린 탭 컨텍스트" : open === "references" ? "레퍼런스" : open === "resources" ? "리소스" : "고칠 범위"}
+            </span>
             <button type="button" onClick={() => setOpen(null)} className="rounded p-0.5 text-slate-400 hover:text-slate-700" aria-label="닫기">
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
+          {open === "tabs" && <OpenTabsMenu ai={ai} snapshot={openTabs} selectedPaths={selectedTabPaths} />}
           {open === "references" && <ReferencesMenu ai={ai} refs={refs} />}
           {open === "resources" && <ResourcesMenu ai={ai} />}
           {open === "scope" &&
@@ -92,6 +151,180 @@ const Row: React.FC<{ readonly on: boolean; readonly onClick: () => void; readon
     </span>
   </button>
 );
+
+const OpenTabsMenu: React.FC<{
+  readonly ai: V2AiWorkspace;
+  readonly snapshot: OpenTabsSnapshot;
+  readonly selectedPaths: readonly string[];
+}> = ({ ai, snapshot, selectedPaths }) => {
+  const s = useStore(ai.store);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const selectedSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
+  const allOpenPaths = useMemo(() => {
+    const out: string[] = [];
+    for (const g of snapshot.groups) for (const t of g.tabs) out.push(t.path);
+    for (const t of snapshot.ungrouped) out.push(t.path);
+    return [...new Set(out)];
+  }, [snapshot]);
+  const store = ai.store.getState();
+
+  const renderTabRow = (t: OpenTabItemSummary, indent: boolean) => {
+    const checked = selectedSet.has(t.path);
+    const ext = t.path.split(".").pop()?.toLowerCase() ?? "";
+    return (
+      <button
+        key={`${t.tabGroupId ?? "single"}:${t.path}`}
+        type="button"
+        data-testid={`v2-tab-row-${t.path}`}
+        onClick={() => store.toggleTabPath(t.path, !checked, selectedPaths)}
+        className={`flex w-full items-start gap-2 rounded py-1 pr-1.5 text-left hover:bg-slate-50 ${indent ? "pl-6" : "pl-1.5"}`}
+      >
+        <span
+          className={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+            checked ? "border-violet-500 bg-violet-500 text-white" : "border-slate-300 bg-white"
+          }`}
+        >
+          {checked && <Check className="h-2.5 w-2.5" />}
+        </span>
+        <FileText className="mt-0.5 h-3 w-3 shrink-0 text-slate-400" />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-1">
+            <span className="truncate">{t.title}</span>
+            {t.active && (
+              <span className="shrink-0 rounded bg-sky-100 px-1 py-0.2 text-[9.5px] font-semibold text-sky-700">현재</span>
+            )}
+          </span>
+          <span className="block truncate text-[10px] text-slate-400">
+            {ext ? `${ext.toUpperCase()} · ` : ""}
+            {t.path}
+          </span>
+        </span>
+      </button>
+    );
+  };
+
+  return (
+    <div>
+      <Row
+        testId="v2-tabs-auto-active-group"
+        on={s.tabContextMode === "active-group"}
+        onClick={() => {
+          if (s.tabContextMode === "active-group") {
+            store.setTabContextMode("manual", selectedPaths);
+          } else {
+            store.setTabContextMode("active-group");
+          }
+        }}
+        label="활성 탭 그룹 자동 추적"
+        hint="그룹을 전환하면 해당 그룹의 탭들이 AI 컨텍스트로 자동 따라갑니다"
+      />
+      <div className="mt-1 mb-1.5 flex items-center gap-1 px-1.5 text-[10.5px]">
+        <button
+          type="button"
+          data-testid="v2-tabs-select-all"
+          onClick={() => store.setSelectedTabPaths(allOpenPaths)}
+          className="rounded border border-slate-200 px-1.5 py-0.5 text-slate-600 hover:border-violet-300 hover:text-violet-700"
+        >
+          모두 선택 ({allOpenPaths.length})
+        </button>
+        <button
+          type="button"
+          data-testid="v2-tabs-turn-off"
+          onClick={() => store.setTabContextMode("off")}
+          className={`rounded border px-1.5 py-0.5 ${
+            s.tabContextMode === "off"
+              ? "border-violet-300 bg-violet-50 text-violet-700"
+              : "border-slate-200 text-slate-600 hover:border-slate-300"
+          }`}
+        >
+          끄기
+        </button>
+        {s.tabContextMode === "manual" && (
+          <span className="ml-auto text-[10px] text-violet-600">수동 선택 중</span>
+        )}
+      </div>
+
+      {allOpenPaths.length === 0 && (
+        <p className="px-1.5 py-2 text-slate-400">열려 있는 파일 탭이 없습니다.</p>
+      )}
+
+      {snapshot.groups.map((g) => {
+        const paths = g.tabs.map((t) => t.path);
+        const checkedCount = paths.filter((p) => selectedSet.has(p)).length;
+        const allChecked = paths.length > 0 && checkedCount === paths.length;
+        const someChecked = checkedCount > 0 && !allChecked;
+        const isCollapsed = Boolean(collapsed[g.id]);
+        return (
+          <div key={g.id} data-testid={`v2-tab-group-${g.id}`} className="mb-1 rounded border border-slate-100 bg-slate-50/60 p-1">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setCollapsed((prev) => ({ ...prev, [g.id]: !prev[g.id] }))}
+                className="flex h-5 w-4 shrink-0 items-center justify-center text-slate-400 hover:text-slate-700"
+                aria-label={isCollapsed ? "펼치기" : "접기"}
+              >
+                {isCollapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+              </button>
+              <button
+                type="button"
+                data-testid={`v2-tab-group-toggle-${g.id}`}
+                onClick={() => store.toggleTabPaths(paths, !allChecked, selectedPaths)}
+                className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-left"
+              >
+                <span
+                  className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                    allChecked || someChecked ? "border-violet-500 bg-violet-500 text-white" : "border-slate-300 bg-white"
+                  }`}
+                >
+                  {allChecked ? <Check className="h-2.5 w-2.5" /> : someChecked ? <Minus className="h-2.5 w-2.5" /> : null}
+                </span>
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: g.color }} />
+                <span className="truncate font-semibold text-slate-800">{g.title}</span>
+                {g.active && (
+                  <span className="shrink-0 rounded bg-violet-100 px-1 py-0.2 text-[9.5px] font-semibold text-violet-700">활성</span>
+                )}
+                <span className="ml-auto shrink-0 text-[10px] text-slate-400">
+                  {checkedCount}/{paths.length}
+                </span>
+              </button>
+            </div>
+            {!isCollapsed && <div className="mt-0.5">{g.tabs.map((t) => renderTabRow(t, true))}</div>}
+          </div>
+        );
+      })}
+
+      {snapshot.ungrouped.length > 0 && (() => {
+        const paths = snapshot.ungrouped.map((t) => t.path);
+        const checkedCount = paths.filter((p) => selectedSet.has(p)).length;
+        const allChecked = paths.length > 0 && checkedCount === paths.length;
+        const someChecked = checkedCount > 0 && !allChecked;
+        return (
+          <div data-testid="v2-tab-ungrouped" className="mt-1 rounded border border-slate-100 p-1">
+            <button
+              type="button"
+              data-testid="v2-tab-ungrouped-toggle"
+              onClick={() => store.toggleTabPaths(paths, !allChecked, selectedPaths)}
+              className="mb-0.5 flex w-full items-center gap-1.5 px-1 py-0.5 text-left"
+            >
+              <span
+                className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border ${
+                  allChecked || someChecked ? "border-violet-500 bg-violet-500 text-white" : "border-slate-300 bg-white"
+                }`}
+              >
+                {allChecked ? <Check className="h-2.5 w-2.5" /> : someChecked ? <Minus className="h-2.5 w-2.5" /> : null}
+              </span>
+              <span className="text-[11px] font-semibold text-slate-600">그룹 외 탭</span>
+              <span className="ml-auto text-[10px] text-slate-400">
+                {checkedCount}/{paths.length}
+              </span>
+            </button>
+            {snapshot.ungrouped.map((t) => renderTabRow(t, false))}
+          </div>
+        );
+      })()}
+    </div>
+  );
+};
 
 const ReferencesMenu: React.FC<{ readonly ai: V2AiWorkspace; readonly refs: ReturnType<typeof listReferences> }> = ({ ai, refs }) => {
   const [q, setQ] = useState("");

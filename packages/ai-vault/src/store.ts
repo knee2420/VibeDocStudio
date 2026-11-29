@@ -35,6 +35,8 @@ export type V2FsBatch = VaultFsBatchSummary & {
 
 export type V2Turn = ResolvedScope & { readonly path: string };
 
+export type TabContextMode = "active-group" | "manual" | "off";
+
 export interface V2AiSettings {
   readonly scopeOn: boolean;
   readonly sourcesOn: boolean;
@@ -42,6 +44,10 @@ export interface V2AiSettings {
   /** 볼트 상대 폴더. "" = 볼트 전체 */
   readonly resourceFolders: readonly string[];
   readonly externalFolders: readonly string[];
+  /** 열린 탭(그룹 · 단독 탭) 자동 컨텍스트 모드 — 기본은 현재 활성 탭 그룹 자동 추적 */
+  readonly tabContextMode: TabContextMode;
+  /** 수동 모드에서 사용자가 체크한 열린 탭의 볼트 파일 경로 */
+  readonly selectedTabPaths: readonly string[];
   readonly scopeByPath: Readonly<Record<string, DocScopeSetting>>;
   readonly outlineScopeByPath: Readonly<Record<string, OutlineScopeSetting>>;
 }
@@ -79,6 +85,10 @@ export interface V2AiState extends V2AiSettings {
   toggleResourceFolder(folder: string, on?: boolean): void;
   addExternalFolder(absPath: string): void;
   removeExternalFolder(absPath: string): void;
+  setTabContextMode(mode: TabContextMode, seedPaths?: readonly string[]): void;
+  toggleTabPath(path: string, on?: boolean, seedPaths?: readonly string[]): void;
+  toggleTabPaths(paths: readonly string[], on: boolean, seedPaths?: readonly string[]): void;
+  setSelectedTabPaths(paths: readonly string[]): void;
   /** 이번 메시지 범위. `sessionKey` 가 있으면 그 기준점 세션 몫 */
   setTurn(turn: V2Turn | null, sessionKey?: string): void;
   enqueue(changes: V2StagedChange[]): void;
@@ -131,6 +141,8 @@ const DEFAULT_SETTINGS: V2AiSettings = {
   referencePaths: [],
   resourceFolders: [],
   externalFolders: [],
+  tabContextMode: "active-group",
+  selectedTabPaths: [],
   scopeByPath: {},
   outlineScopeByPath: {},
 };
@@ -141,12 +153,15 @@ function loadSettings(vaultId: string, storage: Storage | null): V2AiSettings {
     const raw = storage.getItem(SETTINGS_KEY(vaultId));
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<V2AiSettings>;
+    const mode = parsed.tabContextMode;
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
       referencePaths: Array.isArray(parsed.referencePaths) ? parsed.referencePaths : [],
       resourceFolders: Array.isArray(parsed.resourceFolders) ? parsed.resourceFolders : [],
       externalFolders: Array.isArray(parsed.externalFolders) ? parsed.externalFolders : [],
+      tabContextMode: mode === "active-group" || mode === "manual" || mode === "off" ? mode : "active-group",
+      selectedTabPaths: Array.isArray(parsed.selectedTabPaths) ? parsed.selectedTabPaths : [],
       scopeByPath: parsed.scopeByPath && typeof parsed.scopeByPath === "object" ? parsed.scopeByPath : {},
       outlineScopeByPath: parsed.outlineScopeByPath && typeof parsed.outlineScopeByPath === "object" ? parsed.outlineScopeByPath : {},
     };
@@ -230,6 +245,23 @@ export function createV2AiStore(vaultId: string, storage: Storage | null = safeL
         if (clean) set((s) => ({ externalFolders: toggleIn(s.externalFolders, clean, true) }));
       },
       removeExternalFolder: (absPath) => set((s) => ({ externalFolders: s.externalFolders.filter((p) => p !== absPath) })),
+      setTabContextMode: (mode, seedPaths) =>
+        set((s) => ({
+          tabContextMode: mode,
+          ...(mode === "manual" && seedPaths ? { selectedTabPaths: [...new Set(seedPaths)] } : {}),
+        })),
+      toggleTabPath: (path, on, seedPaths) =>
+        set((s) => {
+          const base = s.tabContextMode === "manual" ? s.selectedTabPaths : [...new Set(seedPaths ?? [])];
+          return { tabContextMode: "manual", selectedTabPaths: toggleIn(base, path, on) };
+        }),
+      toggleTabPaths: (paths, on, seedPaths) =>
+        set((s) => {
+          let next = s.tabContextMode === "manual" ? [...s.selectedTabPaths] : [...new Set(seedPaths ?? [])];
+          for (const p of paths) next = toggleIn(next, p, on);
+          return { tabContextMode: "manual", selectedTabPaths: next };
+        }),
+      setSelectedTabPaths: (paths) => set({ tabContextMode: "manual", selectedTabPaths: [...new Set(paths)] }),
       setTurn: (turn, sessionKey) => {
         if (!sessionKey) {
           set({ turn });
@@ -328,6 +360,7 @@ export function createV2AiStore(vaultId: string, storage: Storage | null = safeL
         set((s) => ({
           queue: s.queue.map((c) => (c.path === oldPath ? { ...c, path: newPath } : c)),
           referencePaths: s.referencePaths.map((p) => (p === oldPath ? newPath : p)),
+          selectedTabPaths: s.selectedTabPaths.map((p) => (p === oldPath ? newPath : p)),
           scopeByPath: Object.fromEntries(Object.entries(s.scopeByPath).map(([k, v]) => [k === oldPath ? newPath : k, v])),
           outlineScopeByPath: Object.fromEntries(Object.entries(s.outlineScopeByPath).map(([k, v]) => [k === oldPath ? newPath : k, v])),
         })),
@@ -348,6 +381,8 @@ export function createV2AiStore(vaultId: string, storage: Storage | null = safeL
         s.referencePaths === prev.referencePaths &&
         s.resourceFolders === prev.resourceFolders &&
         s.externalFolders === prev.externalFolders &&
+        s.tabContextMode === prev.tabContextMode &&
+        s.selectedTabPaths === prev.selectedTabPaths &&
         s.scopeByPath === prev.scopeByPath &&
         s.outlineScopeByPath === prev.outlineScopeByPath
       )
@@ -359,6 +394,8 @@ export function createV2AiStore(vaultId: string, storage: Storage | null = safeL
           referencePaths: s.referencePaths,
           resourceFolders: s.resourceFolders,
           externalFolders: s.externalFolders,
+          tabContextMode: s.tabContextMode,
+          selectedTabPaths: s.selectedTabPaths,
           scopeByPath: s.scopeByPath,
           outlineScopeByPath: s.outlineScopeByPath,
         };
