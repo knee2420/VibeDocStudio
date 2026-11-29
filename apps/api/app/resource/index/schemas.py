@@ -56,3 +56,21 @@ class SelectSectionsRequest(_Camel):
     deck_id: str = Field(alias="deckId")
     #: None · 빈 목록 = 전부
     section_ids: Optional[list[str]] = Field(default=None, alias="sectionIds")
+
+
+class VaultPromoteRequest(_Camel):
+    """볼트 원본(파일 · 폴더, 볼트 상대 경로)을 지식 덱으로 — 덱 폴더는 그 디렉토리 안에 생긴다."""
+
+    source_paths: list[str] = Field(default_factory=list, alias="sourcePaths")
+    title: str = ""
+    tags: list[str] = Field(default_factory=list)
+    depth: Literal["structural", "enriched"] = "structural"
+    language: Literal["ko", "source"] = "ko"
+
+
+class VaultDeckEnabledRequest(_Camel):
+    enabled: bool
+
+
+class VaultReindexRequest(_Camel):
+    depth: Optional[Literal["structural", "enriched"]] = None

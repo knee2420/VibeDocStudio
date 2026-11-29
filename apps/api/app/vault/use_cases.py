@@ -48,6 +48,7 @@ class VaultService:
             name=req.name,
             root_path=req.rootPath,
             explicit_id=req.id,
+            read_only=req.readOnly,
         )
 
     def unregister_vault(self, vault_id: str) -> None:

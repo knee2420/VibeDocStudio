@@ -208,7 +208,13 @@ export const PromptInput: React.FC<PromptInputProps> = ({
     } else {
       const action = popover.items[index];
       if (!action) return;
-      setText(resolveActionInstruction(action) + " ");
+      if (action.run) {
+        // 모드를 켜는 명령 (스킬 등) — 지시문을 넣지 않고 `/…` 만 지운다
+        action.run({});
+        setText(text.slice(caret));
+      } else {
+        setText(resolveActionInstruction(action) + " ");
+      }
     }
     setPopover(null);
     requestAnimationFrame(() => areaRef.current?.focus());

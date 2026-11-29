@@ -12,7 +12,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit",
-    "test": "..\\..\\..\\VibePatchNote\\apps\\web\\node_modules\\.bin\\tsx.CMD --test tests/ai-vault.test.ts"
+    "test": "..\\..\\..\\VibePatchNote\\apps\\web\\node_modules\\.bin\\tsx.CMD --test tests/ai-vault.test.ts tests/knowledge-decks.test.ts"
   },
   "dependencies": {
     "@vibe/ai-kernel": "workspace:*",

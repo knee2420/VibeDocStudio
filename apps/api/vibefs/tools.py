@@ -29,17 +29,32 @@ ARG_ALIASES: dict[str, dict[str, str]] = {
     "ws_tree": {"folder": "path", "dir": "path", "directory": "path"},
     "ws_coverage": {"path": "folder", "dir": "folder"},
     "ws_collect": {"target": "query", "name": "query", "cluster": "query", "pattern": "query"},
-    "ws_read_pdf": {"file": "path", "target": "path", "keyword": "query", "search": "query"},
+    "ws_read_pdf": {
+        "file": "path",
+        "target": "path",
+        "keyword": "query",
+        "search": "query",
+        "withBoxes": "with_boxes",
+        "boxes": "with_boxes",
+        "layout": "with_boxes",
+    },
 }
 
 #: ws_* 도구 명세 — 하네스 resource 팩
 TOOL_SPECS: list[dict[str, Any]] = packs.tool_specs("resource", "tools.json")
 
 
+#: PDF 쪽을 하나씩 차례로 넘겨 읽는 것이 이만큼 이어지면 도구 결과 머리에 "찾아서 읽기"를 알린다
+PDF_PAGE_WALK_NOTICE = 5
+
+
 class WorkspaceTools:
-    def __init__(self, index: WorkspaceIndex, reads: Callable[[], list[dict[str, Any]]] = lambda: []) -> None:
+    def __init__(self, index: WorkspaceIndex, reads: Callable[[], list[dict[str, Any]]] = lambda: [],
+                 pdf_trail: Optional[dict[str, list[int]]] = None) -> None:
         self.index = index
         self._reads = reads
+        #: 대화별로 이어지는 PDF 쪽 읽기 흔적 {경로: [쪽, …]} — 서버가 호출 사이에 들고 있다
+        self._pdf_trail = pdf_trail if pdf_trail is not None else {}
 
     def call(self, name: str, args: dict[str, Any]) -> str:
         fn = getattr(self, name, None)
@@ -344,14 +359,31 @@ class WorkspaceTools:
             cov.unread = [r for r in cov.unread if keep(r)]
         return f"루트: {_root_line(self.index)}\n" + cov.render()
 
+    def _page_walk(self, rel: str, pages: list[int]) -> str:
+        """쪽을 차례로 넘기며 읽고 있으면 알림 한 줄 (읽기는 막지 않는다)."""
+        trail = self._pdf_trail.setdefault(rel, [])
+        trail.extend(pages)
+        del trail[:-40]
+        run = 1
+        for a, b in zip(reversed(trail[:-1]), reversed(trail[1:])):
+            if abs(b - a) > 2 or a == b:
+                break
+            run += 1
+        if run < PDF_PAGE_WALK_NOTICE:
+            return ""
+        return (f"⚠ 이 PDF 를 쪽마다 차례로 넘기며 읽고 있다 (연속 {run}쪽). 찾는 내용이 있으면 ws_read_pdf(path, query='키워드') 로 "
+                "쪽을 먼저 찾거나, 지식 덱이 첨부돼 있으면 knowledge.grep · knowledge.lookup 으로 위치부터 찾는다. "
+                "사용자가 보고 있는 쪽 · 찍어 둔 마크는 작업대에 있다.")
+
     def ws_read_pdf(
         self,
         path: str,
         page: Optional[int] = None,
         pages: str = "",
         query: str = "",
+        with_boxes: bool = False,
     ) -> str:
-        """마운트된 PDF 파일의 페이지 목차 · 지정 페이지 원문 · 키워드 검색 결과를 반환한다."""
+        """마운트된 PDF 파일의 페이지 목차 · 지정 페이지 원문(선택적으로 0..1000 bbox 포함) · 키워드 검색 결과를 반환한다."""
         entry = self._file(path)
         if not entry.abs_path.lower().endswith(".pdf"):
             return f"PDF 파일이 아닙니다: {entry.rel} (텍스트 파일은 read_file 로 읽으세요)"
@@ -363,6 +395,57 @@ class WorkspaceTools:
             except ImportError:
                 return "PDF 파싱 라이브러리(pymupdf)가 설치되어 있지 않습니다."
 
+        def _bbox_1000(rect: Any, w: float, h: float) -> tuple[int, int, int, int]:
+            x0, y0, x1, y1 = float(rect[0]), float(rect[1]), float(rect[2]), float(rect[3])
+            pw, ph = max(w, 1.0), max(h, 1.0)
+            clamp = lambda v: max(0, min(1000, int(round(v))))  # noqa: E731
+            return (clamp(y0 / ph * 1000), clamp(x0 / pw * 1000), clamp(y1 / ph * 1000), clamp(x1 / pw * 1000))
+
+        def _format_page_with_boxes(pg: Any, p_num: int, total_pages: int) -> str:
+            w, h = float(pg.rect.width), float(pg.rect.height)
+            parts: list[str] = [f"\n=== p.{p_num} / {total_pages} (좌표계: 0..1000 [ymin,xmin,ymax,xmax]) ==="]
+            # 표 영역 먼저 추출
+            table_rects: list[tuple[float, float, float, float]] = []
+            try:
+                found_tables = list(pg.find_tables().tables)
+            except Exception:
+                found_tables = []
+            for t_idx, tbl in enumerate(found_tables, start=1):
+                try:
+                    t_bbox = tuple(tbl.bbox)
+                    rows = [["" if c is None else str(c).replace("\n", " ").strip() for c in r] for r in tbl.extract()]
+                    rows = [r for r in rows if any(r)]
+                    if not rows:
+                        continue
+                    table_rects.append(t_bbox)
+                    b = _bbox_1000(t_bbox, w, h)
+                    preview_rows = [" | ".join(r)[:180] for r in rows[:8]]
+                    more = f"\n  … 외 {len(rows) - 8}행" if len(rows) > 8 else ""
+                    parts.append(
+                        f"[table #{t_idx} @bbox({b[0]},{b[1]},{b[2]},{b[3]})]\n  "
+                        + "\n  ".join(preview_rows)
+                        + more
+                    )
+                except Exception:
+                    continue
+
+            # 텍스트 블록 (좌표 포함)
+            raw_blocks = pg.get_text("blocks") or []
+            raw_blocks.sort(key=lambda blk: (round(float(blk[1]), 1), round(float(blk[0]), 1)))
+            blk_idx = 0
+            for blk in raw_blocks:
+                if len(blk) < 5:
+                    continue
+                txt = re.sub(r"\s+", " ", str(blk[4] or "")).strip()
+                if not txt:
+                    continue
+                blk_idx += 1
+                b = _bbox_1000((blk[0], blk[1], blk[2], blk[3]), w, h)
+                parts.append(f"[blk #{blk_idx} @bbox({b[0]},{b[1]},{b[2]},{b[3]})] {txt[:260]}")
+            if blk_idx == 0 and not table_rects:
+                parts.append("(추출된 텍스트/표 없음 — 스캔본일 수 있음)")
+            return "\n".join(parts)
+
         doc = pymupdf.open(entry.abs_path)
         try:
             total = len(doc)
@@ -370,13 +453,14 @@ class WorkspaceTools:
             if total == 0:
                 return f"{entry.rel}: 빈 PDF (0페이지)"
 
-            # 1) 키워드 검색 모드
+            # 1) 키워드 검색 모드 (정규화 bbox 함께 제공)
             if query and query.strip():
                 needle = query.strip().lower()
                 compact_needle = re.sub(r"\s+", "", needle)
                 hits: list[str] = []
                 for idx in range(total):
-                    txt = doc[idx].get_text("text") or ""
+                    pg = doc[idx]
+                    txt = pg.get_text("text") or ""
                     lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
                     matched_lines = [
                         ln for ln in lines
@@ -384,8 +468,26 @@ class WorkspaceTools:
                     ]
                     if matched_lines:
                         snippet = matched_lines[0][:160]
+                        bbox_tag = ""
+                        try:
+                            w, h = float(pg.rect.width), float(pg.rect.height)
+                            rects = pg.search_for(query.strip())
+                            if rects:
+                                b = _bbox_1000((rects[0].x0, rects[0].y0, rects[0].x1, rects[0].y1), w, h)
+                                bbox_tag = f"@bbox({b[0]},{b[1]},{b[2]},{b[3]})"
+                            else:
+                                for blk in pg.get_text("blocks") or []:
+                                    if len(blk) >= 5:
+                                        btxt = re.sub(r"\s+", " ", str(blk[4] or "")).lower()
+                                        if needle in btxt or (len(compact_needle) >= 3 and compact_needle in re.sub(r"\s+", "", btxt)):
+                                            b = _bbox_1000((blk[0], blk[1], blk[2], blk[3]), w, h)
+                                            bbox_tag = f"@bbox({b[0]},{b[1]},{b[2]},{b[3]})"
+                                            break
+                        except Exception:
+                            bbox_tag = ""
                         hits.append(
-                            f"- p.{idx + 1}: {snippet}\n  → 인용 예시: <<resource: [[{fname}]] #p{idx + 1} | {snippet[:80]}>>"
+                            f"- p.{idx + 1}{f' {bbox_tag}' if bbox_tag else ''}: {snippet}\n"
+                            f"  → 인용 예시: <<resource: [[{fname}]] #p{idx + 1}{bbox_tag} | {snippet[:80]}>>"
                         )
                 if not hits:
                     return f"{entry.rel} (총 {total}쪽): '{query}' 일치 구간 없음"
@@ -417,9 +519,16 @@ class WorkspaceTools:
 
             if target_pages:
                 out = [f"{entry.rel} (총 {total}쪽 · 절대경로: {entry.abs_path})"]
+                walk = self._page_walk(entry.rel, target_pages)
+                if walk:
+                    out.append(walk)
                 for p_num in target_pages:
-                    raw_text = (doc[p_num - 1].get_text("text") or "").strip()
-                    out.append(f"\n=== p.{p_num} / {total} ===\n{raw_text or '(추출된 텍스트 없음 — 스캔본일 수 있음)'}")
+                    pg = doc[p_num - 1]
+                    if with_boxes:
+                        out.append(_format_page_with_boxes(pg, p_num, total))
+                    else:
+                        raw_text = (pg.get_text("text") or "").strip()
+                        out.append(f"\n=== p.{p_num} / {total} ===\n{raw_text or '(추출된 텍스트 없음 — 스캔본일 수 있음)'}")
                 return "\n".join(out)
 
             # 3) 개요/목차 모드 (60p+ 대응)

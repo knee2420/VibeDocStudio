@@ -14,6 +14,7 @@ import {
   syncVDocMeaningBackToOutline,
 } from "@vibe/outline-sync";
 import type { OutlineNode, TreePatchRequest } from "@vibe/outliner/core";
+import { basename } from "@vibe/vault-core";
 import { createAssetV3Tools } from "./assetV3";
 import { createStyleTools, applyStagedStyleChange } from "./styleTools";
 import {
@@ -115,6 +116,34 @@ export function stage(env: Pick<V2AiEnv, "store" | "sessionKey">, changes: reado
 let seq = 0;
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${(seq++).toString(36)}`;
 
+export type ResourceMarkTone = "evidence" | "warning" | "question" | "highlight";
+
+export interface ResourceMarkInput {
+  readonly page?: number;
+  readonly bbox?: readonly [number, number, number, number];
+  readonly quote?: string;
+  readonly label: string;
+  readonly note?: string;
+  readonly tone?: ResourceMarkTone;
+}
+
+export interface ResourceMarkCommand {
+  readonly path?: string;
+  readonly marks: readonly ResourceMarkInput[];
+  readonly mode?: "replace" | "append";
+  readonly focusIndex?: number;
+  readonly sourcePath?: string;
+}
+
+export interface ResourceMarkResult {
+  readonly ok: boolean;
+  readonly targetPath: string | null;
+  readonly count: number;
+  readonly focusedPage?: number | null;
+  readonly opened: boolean;
+  readonly error?: string;
+}
+
 export interface V2ToolHost {
   readonly controller: ComposerSessionController;
   /** 캔버스 이동 · 선택 (canvas.selectSlot) */
@@ -125,6 +154,10 @@ export interface V2ToolHost {
   openPath(path: string): void;
   /** 통일 리소스 태그(`<<resource:...>>`) 페어 탭 오픈 · 하이라이팅 (resource.reveal) */
   revealResource?(rawTag: string, sourcePath?: string): boolean;
+  /** PDF/이미지 자료 화면 위에 AI 근거·주의·질문 마킹 오버레이 표시 (resource.mark) */
+  markResource?(cmd: ResourceMarkCommand): ResourceMarkResult;
+  /** PDF/이미지 자료 화면 위의 AI 마킹 오버레이 제거 (resource.clear_marks) */
+  clearResourceMarks?(path?: string): { readonly ok: boolean; readonly targetPath: string | null };
   /** 에셋(assetId)의 AI 느낌 보기(Staged Preview) 를 현재 열린 문서/아웃라인에 실행 (assets.stagePreview) */
   stageAssetPreview?(assetId: string): boolean;
   /** 좌측 패널 (layout.openPanel) */
@@ -1314,6 +1347,82 @@ export function createV2Tools(env: V2AiEnv, host: V2ToolHost): WorkspaceTool<any
           blockId: parsed.blockId ?? null,
           quote: parsed.quote ?? null,
         };
+      },
+    },
+    {
+      ...clientTool("resource.mark"),
+      describe: (args: { path?: string; marks?: unknown[] }) => {
+        const count = Array.isArray(args?.marks) ? args.marks.length : 0;
+        const target = args?.path ? basename(String(args.path)) : "현재 자료";
+        return `자료 화면 직접 마킹 · ${target} (${count}건)`;
+      },
+      run: (args: {
+        path?: string;
+        marks?: Array<{
+          page?: number;
+          bbox?: number[];
+          quote?: string;
+          label?: string;
+          note?: string;
+          tone?: ResourceMarkTone;
+        }>;
+        mode?: "replace" | "append";
+        focusIndex?: number;
+      }) => {
+        const rawMarks = Array.isArray(args?.marks) ? args.marks : [];
+        if (rawMarks.length === 0) {
+          throw new Error("marks 배열에 최소 1개 이상의 마크가 필요합니다.");
+        }
+        const normalized: ResourceMarkInput[] = rawMarks.slice(0, 12).map((m, idx) => {
+          const rawBox = Array.isArray(m.bbox) && m.bbox.length === 4 ? m.bbox.map((v) => Number(v)) : null;
+          const validBox =
+            rawBox && rawBox.every((v) => Number.isFinite(v))
+              ? ([
+                  Math.max(0, Math.min(1000, Math.round(rawBox[0]))),
+                  Math.max(0, Math.min(1000, Math.round(rawBox[1]))),
+                  Math.max(0, Math.min(1000, Math.round(rawBox[2]))),
+                  Math.max(0, Math.min(1000, Math.round(rawBox[3]))),
+                ] as const)
+              : undefined;
+          const tone: ResourceMarkTone =
+            m.tone === "warning" || m.tone === "question" || m.tone === "highlight" ? m.tone : "evidence";
+          const page = typeof m.page === "number" && Number.isFinite(m.page) && m.page >= 1 ? Math.round(m.page) : undefined;
+          return {
+            page,
+            bbox: validBox,
+            quote: typeof m.quote === "string" && m.quote.trim() ? m.quote.trim() : undefined,
+            label: typeof m.label === "string" && m.label.trim() ? m.label.trim() : `근거 ${idx + 1}`,
+            note: typeof m.note === "string" && m.note.trim() ? m.note.trim() : undefined,
+            tone,
+          };
+        });
+        if (!host.markResource) {
+          throw new Error("현재 화면 호스트가 자료 마킹을 지원하지 않습니다.");
+        }
+        const res = host.markResource({
+          path: typeof args?.path === "string" && args.path.trim() ? args.path.trim() : undefined,
+          marks: normalized,
+          mode: args?.mode === "append" ? "append" : "replace",
+          focusIndex: typeof args?.focusIndex === "number" && args.focusIndex >= 1 ? Math.round(args.focusIndex) : 1,
+          sourcePath: env.activeTabPath() ?? undefined,
+        });
+        if (!res.ok) {
+          throw new Error(res.error || "자료 마킹에 실패했습니다.");
+        }
+        return res;
+      },
+    },
+    {
+      ...clientTool("resource.clear_marks"),
+      describe: (args: { path?: string }) =>
+        `자료 화면 AI 마킹 정리 (${args?.path ? basename(String(args.path)) : "현재 자료"})`,
+      run: (args: { path?: string }) => {
+        if (!host.clearResourceMarks) {
+          return { ok: false, targetPath: null };
+        }
+        return host.clearResourceMarks(
+          typeof args?.path === "string" && args.path.trim() ? args.path.trim() : undefined
+        );
       },
     },
     {

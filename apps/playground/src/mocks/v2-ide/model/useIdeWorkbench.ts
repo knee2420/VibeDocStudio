@@ -201,7 +201,7 @@ export function createIdeWorkbenchRuntime(
 
   const setActiveSelection: IdeWorkbenchRuntime["setActiveSelection"] = (sel) => {
     const sig = sel
-      ? `${sel.resourceId}|${sel.kind}|${sel.summary}|${sel.text ?? ""}|${sel.pageId ?? ""}|${(sel.blockIds ?? []).join(",")}|${(sel.slotIds ?? []).join(",")}`
+      ? `${sel.resourceId}|${sel.kind}|${sel.summary}|${sel.text ?? ""}|${sel.pageId ?? ""}|${sel.page ?? ""}|${(sel.bbox ?? []).join(",")}|${(sel.blockIds ?? []).join(",")}|${(sel.slotIds ?? []).join(",")}`
       : "";
     if (sig === activeSelectionSig) return;
     activeSelectionSig = sig;
@@ -964,10 +964,11 @@ ${selText || "(선택된 블록 요약)"}
   let cacheSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
   const scheduleSessionSave = () => {
-    if (!localAdapter) return;
+    if (!localAdapter || localAdapter.isReadOnly()) return;
     if (sessionSaveTimer !== null) clearTimeout(sessionSaveTimer);
     sessionSaveTimer = setTimeout(() => {
       sessionSaveTimer = null;
+      if (localAdapter.isReadOnly()) return;
       const ex = explorer.getState();
       void localAdapter
         .saveWorkspaceSession({
@@ -985,10 +986,11 @@ ${selText || "(선택된 블록 요약)"}
   };
 
   const scheduleCacheSave = () => {
-    if (!localAdapter) return;
+    if (!localAdapter || localAdapter.isReadOnly()) return;
     if (cacheSaveTimer !== null) clearTimeout(cacheSaveTimer);
     cacheSaveTimer = setTimeout(() => {
       cacheSaveTimer = null;
+      if (localAdapter.isReadOnly()) return;
       const files: Record<string, unknown> = {};
       for (const node of vault.listAll()) {
         if (node.kind !== "file") continue;
@@ -1186,6 +1188,7 @@ export async function bootstrapIdeWorkbench(options?: {
       rootPath: meta.rootPath,
       apiBaseUrl,
       includeContents: meta.isDefault,
+      readOnly: Boolean(meta.readOnly),
     });
 
     await adapter.hydrate();
@@ -1229,14 +1232,28 @@ export async function bootstrapIdeWorkbench(options?: {
   }
 }
 
+export function sanitizeLocalFolderPath(raw: string): string {
+  let cleaned = raw.trim();
+  if (
+    cleaned.length >= 2 &&
+    ((cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'")))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned;
+}
+
 export async function createOrMountWorkbenchVault(
   name: string,
   rootPath?: string,
-  apiBaseUrl = ""
+  options?: { readonly readOnly?: boolean; readonly apiBaseUrl?: string }
 ): Promise<LocalVaultSummary> {
-  return createOrMountLocalVault(apiBaseUrl, {
+  const cleanedRoot = rootPath ? sanitizeLocalFolderPath(rootPath) : "";
+  return createOrMountLocalVault(options?.apiBaseUrl ?? "", {
     name: name.trim(),
-    rootPath: rootPath?.trim() || undefined,
+    rootPath: cleanedRoot || undefined,
+    readOnly: options?.readOnly,
   });
 }
 

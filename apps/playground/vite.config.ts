@@ -8,7 +8,8 @@ import tailwindcss from "@tailwindcss/vite";
 import { localVaultBridgePlugin } from "./localVaultPlugin";
 
 export default defineConfig({
-  cacheDir: path.join(process.env.LOCALAPPDATA || os.tmpdir(), "vibe-playground-vite-cache"),
+  // 워크트리에서 두 번째 dev 서버를 띄울 때 캐시 · API 주소를 나눌 수 있게 (기본값은 그대로)
+  cacheDir: process.env.VIBE_VITE_CACHE_DIR || path.join(process.env.LOCALAPPDATA || os.tmpdir(), "vibe-playground-vite-cache"),
   plugins: [
     localVaultBridgePlugin(),
     react({ exclude: [/node_modules/, /vibe-playground-vite-cache/] }),
@@ -27,7 +28,7 @@ export default defineConfig({
     },
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:8090",
+        target: process.env.VIBE_API_TARGET || "http://127.0.0.1:8090",
         changeOrigin: true,
       },
     },

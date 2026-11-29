@@ -116,11 +116,14 @@ from app.resource.index.adapters import (
     FsDeckFiles,
     LocalDeckRegistry,
     LocalJobStore,
+    VaultDeckFiles,
+    VaultMirroringRegistry,
 )
 from app.resource.index.use_cases import (
     IndexJobRunner,
     KnowledgeDeckService,
     KnowledgeToolbox,
+    VaultDeckService,
 )
 from app.resource.ledger.adapters import (
     FileDirectoryProvider,
@@ -135,6 +138,14 @@ from app.vault.use_cases import VaultService
 def _make_asset_one_shot(sandbox: Path):
     sandbox.mkdir(parents=True, exist_ok=True)
     return partial(run_agy_print, cwd=sandbox)
+
+
+def _deck_vault_sources(registry):  # noqa: ANN001, ANN202
+    """덱 id → 원본의 볼트 상대 경로 (볼트 덱이 아니면 빈 목록)."""
+    def lookup(deck_id: str) -> list[str]:
+        deck = registry.find_deck(deck_id)
+        return list(deck.source_vault_paths) if deck is not None and deck.in_vault else []
+    return lookup
 
 
 def _card_enricher_factory(settings: Settings, policy: RuntimeExecutionPolicy, sandbox: Path):
@@ -346,13 +357,33 @@ class Container(containers.DeclarativeContainer):
         projects=providers.Factory(ProjectDocLinks, repository=project_repository),
     )
 
+    # --- 10. vault 도메인 (로컬 파일시스템 Vault · 기본 데이터 위치: `apps/playground/data/`) ---
+    # assistant 작업대 · 볼트 지식 덱이 볼트 경로를 풀어야 해서 둘보다 먼저 둔다.
+    vault_repository = providers.Singleton(
+        LocalVaultRepository,
+        vault_home_dir=providers.Callable(lambda s: s.vault_home_dir, settings),
+        denied_roots=providers.Callable(
+            lambda st: (st.knowledge, st.state, st.cache),
+            storage,
+        ),
+    )
+    vault_service = providers.Singleton(VaultService, repo=vault_repository)
+
     # --- 7. Resource: 자동 색인 지식 덱 (`data/knowledge/decks` · `data/knowledge/jobs`) ---
-    knowledge_files = providers.Singleton(FsDeckFiles, root=providers.Callable(lambda st: st.knowledge_of("decks"), storage))
-    knowledge_registry = providers.Singleton(
+    # 볼트 덱(playground v2)은 볼트 안의 `<dir>/<이름>.kdeck/build`, 그 밖(studio v1)은 서버 폴더
+    knowledge_server_files = providers.Singleton(FsDeckFiles, root=providers.Callable(lambda st: st.knowledge_of("decks"), storage))
+    knowledge_list = providers.Singleton(
         LocalDeckRegistry,
         root=providers.Callable(lambda st: st.knowledge_of("decks"), storage),
         legacy_projects_dir=providers.Callable(lambda st: st.state / "projects", storage),
     )
+    knowledge_files = providers.Singleton(
+        VaultDeckFiles,
+        fallback=knowledge_server_files,
+        registry=knowledge_list,
+        vault_roots=providers.Callable(lambda repo: (lambda vid: repo.get_vault_summary(vid).rootPath), vault_repository),
+    )
+    knowledge_registry = providers.Singleton(VaultMirroringRegistry, inner=knowledge_list, files=knowledge_files)
     knowledge_job_store = providers.Singleton(LocalJobStore, root=providers.Callable(lambda st: st.knowledge_of("jobs"), storage))
     knowledge_cache = providers.Singleton(
         FileEnrichmentCache, root=providers.Callable(lambda st: st.cache_of("knowledge") / "enrich", storage)
@@ -371,23 +402,16 @@ class Container(containers.DeclarativeContainer):
         llm_concurrency=providers.Callable(lambda s: s.knowledge_llm_concurrency, settings),
     )
     knowledge_decks = providers.Singleton(KnowledgeDeckService, registry=knowledge_registry, files=knowledge_files)
+    knowledge_vault_decks = providers.Singleton(
+        VaultDeckService, registry=knowledge_registry, folders=knowledge_files, jobs=knowledge_jobs
+    )
     knowledge_toolbox = providers.Singleton(
         KnowledgeToolbox,
         files=knowledge_files,
+        vault_sources=providers.Callable(_deck_vault_sources, knowledge_list),
         skill_dir=providers.Callable(lambda: packs.path("resource:index/skills/knowledge_deck_reader")),
     )
 
-    # --- 10. vault 도메인 (로컬 파일시스템 Vault · 기본 데이터 위치: `apps/playground/data/`) ---
-    # assistant 작업대가 볼트 문서 경로를 풀어야 해서 assistant 보다 먼저 둔다.
-    vault_repository = providers.Singleton(
-        LocalVaultRepository,
-        vault_home_dir=providers.Callable(lambda s: s.vault_home_dir, settings),
-        denied_roots=providers.Callable(
-            lambda st: (st.knowledge, st.state, st.cache),
-            storage,
-        ),
-    )
-    vault_service = providers.Singleton(VaultService, repo=vault_repository)
 
     # --- 8. assistant 도메인 (AI Composer · 인라인 AI 공용 실행 계층) ---
     # 리소스 작업 공간: RM 에서 체크한 자료를 agy 에 읽기 전용으로 마운트한다 (훅 · vibefs MCP 는 샌드박스 `.agents/`)

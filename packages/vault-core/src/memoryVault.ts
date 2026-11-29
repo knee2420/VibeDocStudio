@@ -497,7 +497,7 @@ export class MemoryVaultAdapter implements VaultPort {
     }
 
     const destPath = joinPath(normTargetFolder, basename(normSource));
-    return this.rename(normSource, destPath);
+    return this.rename(normSource, normTargetFolder ? destPath : `/${destPath}`);
   }
 
   duplicate(sourcePath: string): VaultNode {

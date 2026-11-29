@@ -8,6 +8,8 @@ import type { OutlineScopeMode, ScopeMode } from "@vibe/ai-scope";
 import { collectOutlineResources } from "@vibe/outline-sync";
 import { isOutlinePath } from "@vibe/vault-formats";
 
+import { DeckSkillStrip } from "./DeckSkillStrip";
+
 /**
  * v2 Composer 설정바 — studio `ComposerSettingsBar` 의 세 슬롯(레퍼런스 · 리소스 · 범위)을 볼트 모델로.
  *   레퍼런스: 볼트의 `.ref` 파일을 켜고 끈다 (라이브러리 연결이면 서버가 원문을 직접 읽는다)
@@ -38,6 +40,7 @@ export const V2ComposerSettingsBar: React.FC<{ readonly ai: V2AiWorkspace; reado
 
   return (
     <div data-testid="v2-composer-settings-bar" className="relative border-t border-slate-200 bg-slate-50 px-2 py-1.5">
+      <DeckSkillStrip ai={ai} revision={revision} />
       <div className="flex items-center gap-1">
         <button type="button" data-testid="v2-slot-references" className={chipCls(open === "references" || enabledRefs.length > 0)} onClick={() => setOpen(open === "references" ? null : "references")} title="레퍼런스 (.ref) — 결정 궤적, 사실 근거 아님">
           <BookOpen className="h-3 w-3 shrink-0" />

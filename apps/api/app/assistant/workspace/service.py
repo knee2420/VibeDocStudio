@@ -410,6 +410,9 @@ class ResourceWorkspace:
             "referencesRoot": str(ref_root) if ref_root else None,
             "scope": scope,
             "selection": list(raw.get("selection") or []),
+            # 사용자가 지금 보고 있는 리소스 뷰어(PDF · 이미지)와 화면 마크 — "지금 이 페이지" · "②번 마크" 를 풀 때 쓴다
+            "activeResourceViewer": self._viewer_state(raw.get("activeResourceViewer")),
+            "resourceMarks": self._marks_state(raw.get("resourceMarks")),
             "designatedDocId": designated,
             "adoptedDocs": adopted,
             "projectDocs": project_docs,
@@ -425,6 +428,44 @@ class ResourceWorkspace:
         }
         self.store.set_workbench(session_id, state)
         return Workbench.from_state(state)
+
+    @classmethod
+    def _viewer_state(cls, raw: Any) -> Optional[dict[str, Any]]:
+        if not isinstance(raw, dict):
+            return None
+        path = str(raw.get("path") or "").replace("\\", "/").strip()
+        if not path:
+            return None
+
+        def _int(v: Any) -> Optional[int]:
+            try:
+                return int(v) if v is not None else None
+            except (TypeError, ValueError):
+                return None
+
+        return {"path": path, "kind": str(raw.get("kind") or ""),
+                "activePage": _int(raw.get("activePage")), "totalPages": _int(raw.get("totalPages"))}
+
+    @staticmethod
+    def _marks_state(raw: Any) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for m in raw if isinstance(raw, list) else []:
+            if not isinstance(m, dict):
+                continue
+            bbox = m.get("bbox")
+            out.append({
+                "id": str(m.get("id") or ""),
+                "author": "ai" if m.get("author") == "ai" else "user",
+                "index": m.get("index"),
+                "page": m.get("page"),
+                "bbox": [int(round(float(x))) for x in bbox][:4] if isinstance(bbox, list) and len(bbox) >= 4 else None,
+                "label": str(m.get("label") or "")[:80],
+                "note": str(m.get("note") or "")[:200] or None,
+                "quoteText": str(m.get("quoteText") or "")[:240] or None,
+            })
+            if len(out) >= 24:
+                break
+        return out
 
     def clear_workbench(self, session_id: str) -> None:
         self.store.set_workbench(session_id, None)

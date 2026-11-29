@@ -5,6 +5,7 @@
  * 화면(React)은 앱이 조립한다.
  */
 export * from "./contexts";
+export * from "./knowledgeDecks";
 export * from "./media";
 export * from "./store";
 export * from "./tools";

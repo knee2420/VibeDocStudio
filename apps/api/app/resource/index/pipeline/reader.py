@@ -21,6 +21,8 @@ from .extract import tokenize
 #: lookup 에서 필드별 가중치 — 제목 · 별칭 · 요소 이름이 본문 요약보다 강한 신호다
 _FIELD_WEIGHTS = {"title": 3.0, "path": 1.5, "aliases": 3.0, "keywords": 2.0, "questions": 2.0, "elements": 2.0,
                   "summary": 1.0, "details": 0.7, "assets": 1.5}
+#: PDF 원문 아카이브의 쪽 표식 (`<!-- page N -->`)
+_PAGE_MARK = re.compile(r"^\s*<!-- page (\d+) -->\s*$")
 
 
 @dataclass
@@ -214,6 +216,7 @@ class DeckReader:
                            for a in (assets[x] for x in card.asset_ids if x in assets) if a.kind != "code"][:8],
                 "linksOut": [{"cardId": x, "title": d.by_id[x].title} for x in card.links_out if x in d.by_id],
                 "source": card.anchor.label(),
+                **({"page": card.anchor.page} if card.anchor.page else {}),
             })
         return out
 
@@ -277,7 +280,8 @@ class DeckReader:
             "query": query,
             "candidates": [
                 {"cardId": cid, "score": round(s, 2), "title": d.by_id[cid].title,
-                 "section": d.by_id[cid].section_id, "summary": d.by_id[cid].summary[:160], "matched": sorted(set(why))}
+                 "section": d.by_id[cid].section_id, "summary": d.by_id[cid].summary[:160], "matched": sorted(set(why)),
+                 **({"page": d.by_id[cid].anchor.page} if d.by_id[cid].anchor.page else {})}
                 for s, cid, why in top
             ],
             "sections": [{"sectionId": sid, "title": d.sec_by_id[sid].title, "candidates": n} for sid, n in by_section.most_common(5)],
@@ -295,10 +299,15 @@ class DeckReader:
         for card in d.cards:
             if section_id and card.section_id != section_id:
                 continue
+            page = card.anchor.page
             for off, line in enumerate(d.texts.get(card.card_id, [])):
+                marker = _PAGE_MARK.match(line)
+                if marker:  # PDF 원문은 쪽마다 `<!-- page N -->` 표식이 있다 — 맞은 줄의 실제 쪽을 따라간다
+                    page = int(marker.group(1))
+                    continue
                 if rx.search(line):
                     total += 1
-                    per_card[card.card_id].append((card.anchor.line_start + off, line.strip()))
+                    per_card[card.card_id].append((card.anchor.line_start + off, line.strip(), page))
         title_hit = {cid for cid in per_card if rx.search(d.by_id[cid].title)}
         ranked = sorted(per_card.items(), key=lambda kv: (kv[0] not in title_hit, -len(kv[1]), kv[0]))
         sections = Counter(d.by_id[cid].section_id for cid in per_card)
@@ -309,7 +318,7 @@ class DeckReader:
             "sections": [{"sectionId": sid, "title": d.sec_by_id[sid].title, "cards": n} for sid, n in sections.most_common(8)],
             "results": [
                 {"cardId": cid, "title": d.by_id[cid].title, "section": d.by_id[cid].section_id, "hits": len(hits),
-                 "lines": [{"line": ln, "text": text[:220]} for ln, text in hits[:lines_per_card]],
+                 "lines": [{"line": ln, "text": text[:220], **({"page": pg} if pg else {})} for ln, text, pg in hits[:lines_per_card]],
                  "source": d.by_id[cid].anchor.source}
                 for cid, hits in ranked[:max_cards]
             ],

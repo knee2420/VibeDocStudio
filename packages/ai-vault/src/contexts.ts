@@ -46,6 +46,37 @@ export const SCOPE_CONTEXT_KIND = "scope";
 const clip = (text: string, n: number) => (text.length <= n ? text : `${text.slice(0, n - 1)}…`);
 const stem = (path: string) => basename(path).replace(/\.vdoc(\.json)?$/i, "").replace(/\.[^.]+$/, "");
 
+export interface ActiveResourceMarkSummary {
+  readonly id: string;
+  readonly author: "ai" | "user";
+  readonly index: number;
+  readonly page?: number;
+  readonly bbox?: readonly [number, number, number, number];
+  readonly label: string;
+  readonly note?: string;
+  readonly quoteText?: string;
+  readonly tone?: string;
+}
+
+export interface ActiveResourceViewerState {
+  readonly path: string;
+  readonly kind: "pdf" | "image";
+  readonly activePage?: number;
+  readonly totalPages?: number;
+  readonly marks: readonly ActiveResourceMarkSummary[];
+}
+
+export interface V2TextSelection {
+  readonly resourceId: string;
+  readonly text?: string;
+  readonly summary: string;
+  readonly nodeIds?: readonly string[];
+  readonly page?: number;
+  readonly bbox?: readonly [number, number, number, number];
+  readonly cropDataUrl?: string;
+  readonly mimeType?: string;
+}
+
 export interface V2AiEnv {
   readonly vault: VaultPort;
   readonly vaultId: string;
@@ -57,8 +88,10 @@ export interface V2AiEnv {
   activeDocPath(): string | null;
   /** 지금 활성 탭 (`.md` 선택 등 — 문서 아닐 수 있다) */
   activeTabPath(): string | null;
-  /** 에디터가 보고한 텍스트 선택 (`.md` · `.ref` · `.outline` 불릿) */
-  textSelection(): { resourceId: string; text?: string; summary: string; nodeIds?: readonly string[] } | null;
+  /** 에디터가 보고한 텍스트 · 시각 영역 선택 (`.md` · `.ref` · `.outline` · `.pdf` · 이미지) */
+  textSelection(): V2TextSelection | null;
+  /** 현재 열려 있는 PDF / 이미지 뷰어 상태 및 화면 마킹 목록 */
+  getActiveResourceViewer?(): ActiveResourceViewerState | null;
   /** 탐색기에서 고른 파일 · 폴더 (여러 개 가능). */
   explorerSelection?(): readonly string[];
   /** 경로별 `.vdoc` 캐시 — 있으면 다시 파싱하지 않는다. */
@@ -615,15 +648,46 @@ export function workbenchPayload(env: V2AiEnv): Record<string, unknown> | null {
           : { targetId: c.targetId }),
     }));
 
-  if (!doc && !outlinePayload && references.length === 0 && projectDocs.length === 0 && !env.vaultRootPath) return null;
+  const activeResourceViewer = env.getActiveResourceViewer?.() ?? null;
+  if (
+    !doc &&
+    !outlinePayload &&
+    references.length === 0 &&
+    projectDocs.length === 0 &&
+    !env.vaultRootPath &&
+    !activeResourceViewer
+  ) {
+    return null;
+  }
   return {
     vaultId: env.vaultId,
     // 화면의 RW/RO — 서버의 에이전트 쓰기(dc_* · rs_* · vf_* · ol_*)와 웹 검색 게이트가 따른다
     readOnly: Boolean(env.vault.isReadOnly?.()),
-    projectId: projectLabel(path ?? outlinePath),
+    projectId: projectLabel(path ?? outlinePath ?? activeResourceViewer?.path ?? null),
     docId: doc?.docId ?? null,
     docVaultPath: path,
     activeOutlinePath: outlinePath,
+    activeResourceViewer: activeResourceViewer
+      ? {
+          path: activeResourceViewer.path,
+          kind: activeResourceViewer.kind,
+          activePage: activeResourceViewer.activePage ?? null,
+          totalPages: activeResourceViewer.totalPages ?? null,
+        }
+      : null,
+    resourceMarks: activeResourceViewer
+      ? activeResourceViewer.marks.slice(0, 24).map((m) => ({
+          id: m.id,
+          author: m.author,
+          index: m.index,
+          page: m.page ?? null,
+          bbox: m.bbox ? [...m.bbox] : null,
+          label: m.label,
+          note: m.note ?? null,
+          quoteText: m.quoteText ? clip(m.quoteText, 240) : null,
+          tone: m.tone ?? null,
+        }))
+      : [],
     selectedOutlineNodeIds,
     outlineScope: outlineScope
       ? {
@@ -696,6 +760,70 @@ export function resourceMountPayload(
   if (roots.length === 0) return null;
   const names = roots.map((r) => r.title);
   return { roots, label: `${names.slice(0, 2).join(" · ")}${names.length > 2 ? ` 외 ${names.length - 2}곳` : ""}` };
+}
+
+export function buildVisualMarkContextRef(input: {
+  readonly path: string;
+  readonly summary: string;
+  readonly page?: number;
+  readonly bbox?: readonly [number, number, number, number];
+  readonly text?: string;
+  readonly cropDataUrl?: string;
+  readonly mimeType?: string;
+  readonly id?: string;
+}): ContextRef {
+  const name = basename(input.path);
+  const pageTag = input.page ? `#p${input.page}` : "";
+  const bboxTag = input.bbox ? `@bbox(${input.bbox.join(",")})` : "";
+  const location = `${pageTag}${bboxTag}` || "영역";
+  const header = `[시각 포인팅 선택] ${input.path}${location ? ` (${location})` : ""}`;
+  const excerpt = input.text?.trim() ? `\n발췌 텍스트: ${clip(input.text.trim(), 4000)}` : "";
+  const resourceHint = `\n인용/마킹 좌표: <<resource: [[${name}]] ${location}>>`;
+  const dataUrl = input.cropDataUrl;
+  if (dataUrl && dataUrl.startsWith("data:")) {
+    const commaIdx = dataUrl.indexOf(",");
+    const headerPart = commaIdx > 0 ? dataUrl.slice(5, commaIdx) : "";
+    const mimeType = input.mimeType || headerPart.split(";")[0] || "image/png";
+    const dataBase64 = commaIdx > 0 ? dataUrl.slice(commaIdx + 1) : "";
+    if (dataBase64) {
+      return {
+        kind: "image",
+        id: input.id ?? `vmark:${input.path}:${location}:${Date.now().toString(36)}`,
+        label: input.summary || `${name}${input.page ? ` p.${input.page}` : ""}`,
+        hint: `${name}${input.page ? ` · p.${input.page}` : ""} · 크롭 이미지 + 좌표`,
+        content: `${header}${excerpt}${resourceHint}`,
+        access: "read",
+        role: "reference",
+        media: {
+          mimeType,
+          dataBase64,
+          previewUrl: dataUrl,
+          fileName: `${stem(input.path)}${input.page ? `_p${input.page}` : ""}_crop.png`,
+        },
+        meta: {
+          path: input.path,
+          page: input.page,
+          bbox: input.bbox ? [...input.bbox] : undefined,
+          entityKind: "visual-mark",
+        },
+      };
+    }
+  }
+  return {
+    kind: "text-selection",
+    id: input.id ?? `vmark:${input.path}:${location}`,
+    label: input.summary || `${name}${input.page ? ` p.${input.page}` : ""}`,
+    hint: `${name}${input.page ? ` · p.${input.page}` : ""} · 좌표 선택`,
+    content: `${header}${excerpt}${resourceHint}`,
+    access: "read",
+    role: "reference",
+    meta: {
+      path: input.path,
+      page: input.page,
+      bbox: input.bbox ? [...input.bbox] : undefined,
+      entityKind: "visual-mark",
+    },
+  };
 }
 
 // --- 제공자 -----------------------------------------------------------------------------------
@@ -862,24 +990,39 @@ export function createV2ContextProviders(env: V2AiEnv): ContextProvider[] {
           return loc && page ? [blockRef(a.doc, a.path, page, loc.block)] : [];
         }
         const sel = env.textSelection();
-        if (sel?.text && sel.resourceId === tab) {
-          if (tab && isOutlinePath(tab) && Array.isArray(sel.nodeIds) && sel.nodeIds.length > 0) {
-            const ol = readOutline(env, tab);
-            const baseHash = ol ? computeOutlineSubtreeHash(ol.rootNodes, sel.nodeIds) : "";
+        if (sel && sel.resourceId === tab) {
+          if (sel.cropDataUrl || sel.bbox) {
             return [
-              {
-                kind: "outline-node",
-                id: `${tab}#${sel.nodeIds.join(",")}`,
-                label: sel.summary,
-                hint: `${basename(tab)} · 선택 불릿 ${sel.nodeIds.length}개`,
-                content: `[.outline 선택 불릿] ${tab} (nodeIds=${sel.nodeIds.join(", ")}${baseHash ? ` · baseHash=${baseHash}` : ""})\n${clip(sel.text, 6000)}`,
-                access: "write",
-                role: "target",
-                meta: { path: tab, nodeIds: [...sel.nodeIds], baseHash, entityKind: "node" },
-              },
+              buildVisualMarkContextRef({
+                path: sel.resourceId,
+                summary: sel.summary,
+                page: sel.page,
+                bbox: sel.bbox,
+                text: sel.text,
+                cropDataUrl: sel.cropDataUrl,
+                mimeType: sel.mimeType,
+              }),
             ];
           }
-          return [{ kind: "text-selection", id: `sel:${sel.resourceId}`, label: sel.summary, content: `[선택한 글] ${sel.summary}\n${clip(sel.text, 6000)}`, access: "read", role: "reference", meta: { path: sel.resourceId } }];
+          if (sel.text) {
+            if (tab && isOutlinePath(tab) && Array.isArray(sel.nodeIds) && sel.nodeIds.length > 0) {
+              const ol = readOutline(env, tab);
+              const baseHash = ol ? computeOutlineSubtreeHash(ol.rootNodes, sel.nodeIds) : "";
+              return [
+                {
+                  kind: "outline-node",
+                  id: `${tab}#${sel.nodeIds.join(",")}`,
+                  label: sel.summary,
+                  hint: `${basename(tab)} · 선택 불릿 ${sel.nodeIds.length}개`,
+                  content: `[.outline 선택 불릿] ${tab} (nodeIds=${sel.nodeIds.join(", ")}${baseHash ? ` · baseHash=${baseHash}` : ""})\n${clip(sel.text, 6000)}`,
+                  access: "write",
+                  role: "target",
+                  meta: { path: tab, nodeIds: [...sel.nodeIds], baseHash, entityKind: "node" },
+                },
+              ];
+            }
+            return [{ kind: "text-selection", id: `sel:${sel.resourceId}`, label: sel.summary, content: `[선택한 글] ${sel.summary}\n${clip(sel.text, 6000)}`, access: "read", role: "reference", meta: { path: sel.resourceId } }];
+          }
         }
         return [];
       },

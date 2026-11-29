@@ -24,7 +24,7 @@ import { VIBE_VAULT_PATHS_MIME, type FileExplorerStore } from "@vibe/file-explor
 import { isRefPath } from "@vibe/ref-canvas/core";
 import { setMediaSrcResolver } from "@vibe/slot-canvas";
 
-import { isVDocPath, type VDocStore } from "@vibe/vault-formats";
+import { isOutlinePath, isVDocPath, type VDocStore } from "@vibe/vault-formats";
 import { undoApprovedOutlinePatch } from "@vibe/outline-sync";
 import type { EvidenceLocator } from "@vibe/vdoc-schema";
 import type { VDocUiBridgeStore } from "@vibe/canvas-state";
@@ -42,10 +42,30 @@ import {
   resourceMountPayload,
   scopeContextRef,
   SCOPE_CONTEXT_KIND,
+  type ActiveResourceViewerState,
   type V2AiEnv,
+  type V2TextSelection,
 } from "./contexts";
+import {
+  createKnowledgeDeckApi,
+  createKnowledgeDeckController,
+  isKdeckPath,
+  knowledgeDeckContextProvider,
+  knowledgeDeckSkillAction,
+  type KnowledgeDeckController,
+} from "./knowledgeDecks";
 import { attachUploadedFiles, imageVaultRef, isImageFilePath } from "./media";
-import { applyStagedChange, buildOutlinePatchChange, buildSlotHtmlChange, createV2Tools, isStale, stage, type V2ToolHost } from "./tools";
+import {
+  applyStagedChange,
+  buildOutlinePatchChange,
+  buildSlotHtmlChange,
+  createV2Tools,
+  isStale,
+  stage,
+  type ResourceMarkCommand,
+  type ResourceMarkResult,
+  type V2ToolHost,
+} from "./tools";
 import { createV2AiStore, type V2AiStore, type V2StagedChange } from "./store";
 import {
   boundVDocOfOutline,
@@ -73,9 +93,15 @@ export interface V2AiWorkspaceDeps {
   readonly openVaultFile: (path: string, mode?: "current" | "new-tab" | "split-right") => void;
   /** 통일 `<<resource:...>>` 태그를 페어 탭으로 열고 정확히 하이라이팅한다. */
   readonly revealResource?: (rawTag: string, sourcePath?: string) => boolean;
+  /** PDF/이미지 자료 화면 위에 AI 근거·주의·질문 마킹을 직접 표시한다. */
+  readonly markResource?: (cmd: ResourceMarkCommand) => ResourceMarkResult;
+  /** PDF/이미지 자료 화면 위의 AI 마킹을 정리한다. */
+  readonly clearResourceMarks?: (path?: string) => { readonly ok: boolean; readonly targetPath: string | null };
+  /** 현재 열려 있는 PDF/이미지 뷰어 상태 및 화면 마킹 목록 조회 */
+  readonly getActiveResourceViewer?: () => ActiveResourceViewerState | null;
   /** 에셋(assetId)의 AI 느낌 보기(Staged Preview)를 실행한다. */
   readonly stageAssetPreview?: (assetId: string) => boolean;
-  readonly getTextSelection: () => { resourceId: string; text?: string; summary: string; nodeIds?: readonly string[] } | null;
+  readonly getTextSelection: () => V2TextSelection | null;
   /** 에디터가 보고한 지금 선택 그대로 (아웃라인 불릿 id 포함) — 기준점 세션이 읽는다 */
   readonly getEditorSelection?: () => { readonly resourceId: string; readonly kind: string; readonly nodeIds?: readonly string[] } | null;
   readonly pushLog: (level: "info" | "ok" | "warn", message: string) => void;
@@ -108,6 +134,8 @@ export interface V2AiWorkspace {
   isStale(change: V2StagedChange): boolean;
   /** OS 파일 · 이미지 업로드/붙여넣기 → Composer 첨부 컨텍스트 변환 */
   attachFiles(files: readonly File[]): Promise<ContextRef[]>;
+  /** 외부 화면(PDF/이미지 시각 포인팅 등)에서 만든 ContextRef 를 Composer 입력창에 바로 첨부 */
+  attachContexts(refs: readonly ContextRef[], prompt?: string): void;
   /** 볼트 FS 트랜잭션(`vf_*`) 1클릭 되돌리기 */
   undoFsBatch(batchId: string): Promise<{ ok: boolean; message: string }>;
   /** 2D 디렉팅 · 칸 AI 버튼 → Composer 에 선택을 붙이고(선택) 프롬프트를 채운다 */
@@ -148,6 +176,11 @@ export interface V2AiWorkspace {
    * 구독자가 없으면 바로 (변경안을 버리고) 완료한다.
    */
   onCompletionRequest(listener: (request: SessionCompletionRequest) => void): () => void;
+
+  /** 볼트 지식 덱 (`<dir>/<이름>.kdeck/`) — 탐색기 · PDF 뷰어 · Composer 스킬이 함께 쓴다 */
+  readonly decks: KnowledgeDeckController;
+  /** 스킬이 덱을 고를 때 보는 "지금 보고 · 고른" 경로 (뷰어 · 활성 탭 · 탐색기 선택) */
+  deckFocusPaths(): string[];
 
   /** 도구 · 제공자 · 구독을 건다 (두 번 불러도 한 번). 돌려준 함수로 푼다. */
   start(): () => void;
@@ -302,10 +335,26 @@ export function createV2AiWorkspace(deps: V2AiWorkspaceDeps): V2AiWorkspace {
     activeDocPath,
     activeTabPath,
     textSelection: deps.getTextSelection,
+    getActiveResourceViewer: deps.getActiveResourceViewer,
     explorerSelection: () => [...deps.explorer.getState().selectedPaths],
     docs: deps.docs,
     apiBaseUrl: deps.apiBaseUrl,
     pushLog: deps.pushLog,
+  };
+
+  // 볼트 지식 덱 — 스킬(`/지식덱`)을 켰을 때만 Composer 에 첨부된다
+  const decks = createKnowledgeDeckController({
+    api: createKnowledgeDeckApi({ apiBaseUrl: deps.apiBaseUrl, vaultId: deps.vault.id, fetchFn: deps.fetchFn }),
+    pushLog: deps.pushLog,
+  });
+  const deckFocusPaths = (): string[] => {
+    const out: string[] = [];
+    const viewer = deps.getActiveResourceViewer?.();
+    if (viewer?.path) out.push(viewer.path);
+    const tab = activeTabPath();
+    if (tab) out.push(tab);
+    out.push(...deps.explorer.getState().selectedPaths);
+    return [...new Set(out)];
   };
 
   // AI Composer 대화는 파일 · 탭 전환에 영향받지 않고 볼트(워크스페이스) 단위로 고정 유지한다
@@ -646,6 +695,8 @@ export function createV2AiWorkspace(deps: V2AiWorkspaceDeps): V2AiWorkspace {
     openPath: (path) => deps.openVaultFile(path, "split-right"),
     revealResource: (rawTag, sourcePath) =>
       deps.revealResource ? deps.revealResource(rawTag, sourcePath ?? activeTabPath() ?? undefined) : false,
+    markResource: deps.markResource,
+    clearResourceMarks: deps.clearResourceMarks,
     stageAssetPreview: (assetId) =>
       deps.stageAssetPreview ? deps.stageAssetPreview(assetId) : false,
     showExplorer: () => undefined,
@@ -801,6 +852,27 @@ export function createV2AiWorkspace(deps: V2AiWorkspaceDeps): V2AiWorkspace {
       })
     );
     offs.push(runtime.contexts.registerAll(createV2ContextProviders(env)));
+    offs.push(runtime.contexts.register(knowledgeDeckContextProvider(decks, deckFocusPaths)));
+    offs.push(runtime.actions.register(knowledgeDeckSkillAction(decks)));
+    void decks.refresh();
+    // 덱 폴더(`*.kdeck`)나 원본이 볼트에서 바뀌면 다시 스캔한다 (이동 · 삭제 · kdeck.json 직접 수정)
+    let deckRescan: ReturnType<typeof setTimeout> | null = null;
+    offs.push(
+      deps.vault.subscribe((ev) => {
+        const paths =
+          ev.type === "create" ? [ev.node.path]
+          : ev.type === "modify" || ev.type === "delete" ? [ev.path]
+          : ev.type === "rename" ? [ev.oldPath, ev.newPath]
+          : ["*"];
+        const sources = new Set(decks.store.getState().decks.flatMap((d) => d.sourceVaultPaths));
+        const touched = paths.some((p) => p === "*" || isKdeckPath(p) || sources.has(p));
+        if (!touched || deckRescan) return;
+        deckRescan = setTimeout(() => {
+          deckRescan = null;
+          void decks.refresh();
+        }, 400);
+      })
+    );
     // 도구는 한 벌만 등록하고, 호출한 세션(서버 세션 id)의 env 로 실행한다 — 기준점 세션은 기준점 문서를 본다
     offs.push(runtime.tools.registerAll(sessionTools()));
 
@@ -1103,6 +1175,10 @@ export function createV2AiWorkspace(deps: V2AiWorkspaceDeps): V2AiWorkspace {
   const sendFromOutline = (prompt: string) => sendFromCanvas(prompt);
 
   const attachFiles = (files: readonly File[]) => attachUploadedFiles(env, files, { fetchFn: deps.fetchFn });
+  const attachContexts = (refs: readonly ContextRef[], prompt?: string) => {
+    if (!refs.length) return;
+    controller.attach([...refs], prompt ? { prompt } : {});
+  };
 
   /** 볼트 FS 묶음 되돌리기 — 그 묶음을 만든 서버 세션으로 (없으면 메인 세션) */
   const undoFsBatch = async (batchId: string): Promise<{ ok: boolean; message: string }> => {
@@ -1294,6 +1370,7 @@ export function createV2AiWorkspace(deps: V2AiWorkspaceDeps): V2AiWorkspace {
     undoOutlineApproval,
     isStale: (change) => isStale(env, change),
     attachFiles,
+    attachContexts,
     undoFsBatch,
     directFromCanvas,
     sendFromCanvas,
@@ -1321,8 +1398,11 @@ export function createV2AiWorkspace(deps: V2AiWorkspaceDeps): V2AiWorkspace {
       completionListeners.add(listener);
       return () => completionListeners.delete(listener);
     },
+    decks,
+    deckFocusPaths,
     start,
     dispose: () => {
+      decks.dispose();
       stop();
       offReviewSync();
       offStatusLog();

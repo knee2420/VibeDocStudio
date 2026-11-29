@@ -273,7 +273,11 @@ const AssetAdapterView = React.memo<{ host: EditorHostContext<IdeEditorEnv> }>(
 const ImageAdapterView = React.memo<{ host: EditorHostContext<IdeEditorEnv> }>(
   ({ host }) => (
     <React.Suspense fallback={null}>
-      <ImageTabViewer vault={host.env.vault} path={host.path} />
+      <ImageTabViewer
+        vault={host.env.vault}
+        path={host.path}
+        reportSelection={host.reportSelection}
+      />
     </React.Suspense>
   ),
   areHostPropsStable
@@ -282,7 +286,12 @@ const ImageAdapterView = React.memo<{ host: EditorHostContext<IdeEditorEnv> }>(
 const PdfAdapterView = React.memo<{ host: EditorHostContext<IdeEditorEnv> }>(
   ({ host }) => (
     <React.Suspense fallback={null}>
-      <PdfTabViewer vault={host.env.vault} path={host.path} />
+      <PdfTabViewer
+        vault={host.env.vault}
+        path={host.path}
+        reportSelection={host.reportSelection}
+        ai={host.env.ai}
+      />
     </React.Suspense>
   ),
   areHostPropsStable

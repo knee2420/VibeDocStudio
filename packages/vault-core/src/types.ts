@@ -149,6 +149,7 @@ export interface LocalVaultSummary {
   readonly rootPath: string;
   readonly isDefault: boolean;
   readonly exists: boolean;
+  readonly readOnly?: boolean;
 }
 
 export interface LocalVaultListResponse {

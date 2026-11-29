@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 
+import { buildVisualMarkContextRef, createV2AiWorkspace } from "@vibe/ai-vault";
 import { MemoryVaultAdapter } from "@vibe/vault-core";
 import { parseOutlineJson } from "@vibe/vault-formats";
 import {
@@ -12,12 +13,20 @@ import {
 } from "@vibe/vdoc-schema";
 
 import {
+  addUserResourceMark,
   buildTextFragmentUrl,
+  clearResourceMarks,
+  clearResourceViewerState,
   findCachedWebRefInVault,
+  getActiveResourceViewerState,
+  getResourceMarksSnapshot,
   openResourceTagInPair,
+  reportResourceViewerState,
+  setResourceMarks,
   subscribeResourceHighlight,
   type ResourceHighlightRequest,
 } from "../model/resourceHighlightBus";
+import { createIdeWorkbenchRuntime } from "../model/useIdeWorkbench";
 import { tokenizeOutlineInline } from "../ui/outlineLiveRenderer";
 
 const VAULT_ROOT = path.resolve(process.cwd(), "data/vaults/default-vault");
@@ -189,6 +198,136 @@ describe("v2 통합 리소스(<<resource:...>>) 파서 · 페어 하이라이트
         assert.equal(ok, true, `${mdFile} 리소스 오픈 실패: ${hit.parsed.raw}`);
         assert.ok(opened.length > 0);
       }
+    }
+  });
+
+  it("supports two-way visual co-reading: user crop mark -> multimodal ContextRef & AI resource.mark / clear_marks tools", async () => {
+    const pdfPath = "docs/spec.pdf";
+    const vault = new MemoryVaultAdapter({
+      initialEntries: [{ path: pdfPath, content: "%PDF-1.4" }],
+    });
+    const rt = createIdeWorkbenchRuntime({ vaultAdapter: vault, persist: false });
+    clearResourceMarks(pdfPath);
+    reportResourceViewerState({ path: pdfPath, kind: "pdf", activePage: 21, totalPages: 69 });
+
+    const userMark = addUserResourceMark(pdfPath, {
+      page: 21,
+      bbox: [120, 80, 320, 900],
+      point: [220, 420],
+      quoteText: "계약일부터 매주 진도보고 제출",
+      label: "진도보고 조항",
+      cropDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    });
+
+    const ctxRef = buildVisualMarkContextRef({
+      id: userMark.id,
+      path: pdfPath,
+      summary: "spec.pdf p.21 · 진도보고 조항",
+      page: userMark.page,
+      bbox: userMark.bbox,
+      text: userMark.quoteText,
+      cropDataUrl: userMark.cropDataUrl,
+    });
+    assert.equal(ctxRef.kind, "image");
+    assert.equal(ctxRef.media?.dataBase64, "iVBORw0KGgo=");
+    assert.ok(ctxRef.content?.includes("#p21@bbox(120,80,320,900)"));
+
+    const ai = createV2AiWorkspace({
+      vault: rt.vault,
+      vaultRootPath: null,
+      layout: rt.layout,
+      explorer: rt.explorer,
+      vdocUiBridge: rt.vdocUiBridge,
+      docs: rt.docs,
+      openVaultFile: (p, mode) => rt.openVaultFile(p, mode),
+      getActiveResourceViewer: () => {
+        const viewer = getActiveResourceViewerState(pdfPath);
+        if (!viewer) return null;
+        return {
+          ...viewer,
+          marks: getResourceMarksSnapshot(viewer.path).marks,
+        };
+      },
+      markResource: (cmd) => {
+        const target = cmd.path ?? pdfPath;
+        const snap = setResourceMarks(
+          target,
+          cmd.marks.map((m) => ({
+            author: "ai" as const,
+            page: m.page,
+            bbox: m.bbox,
+            quoteText: m.quote,
+            label: m.label,
+            note: m.note,
+            tone: m.tone ?? "evidence",
+          })),
+          { mode: cmd.mode ?? "replace", author: "ai", focusIndex: cmd.focusIndex ?? 1 }
+        );
+        return {
+          ok: true,
+          targetPath: target,
+          count: cmd.marks.length,
+          focusedPage: snap.marks.find((m) => m.id === snap.focusedMarkId)?.page ?? null,
+          opened: true,
+        };
+      },
+      clearResourceMarks: (p) => {
+        clearResourceMarks(p ?? pdfPath, "ai");
+        return { ok: true, targetPath: p ?? pdfPath };
+      },
+      getTextSelection: () => null,
+      pushLog: () => undefined,
+      storage: null,
+    });
+
+    const stop = ai.start();
+    try {
+      // 1) AI resource.mark tool places labeled evidence/warning marks on the PDF
+      const markTool = ai.runtime.tools.get("resource.mark");
+      assert.ok(markTool, "resource.mark client tool must be registered");
+      const markRes = (await markTool.run(
+        {
+          marks: [
+            { page: 21, bbox: [150, 100, 260, 880], label: "주간 보고 의무", note: "계약일부터 매주 보고 필요", tone: "evidence" },
+            { page: 24, bbox: [400, 90, 520, 890], label: "보안 서약서 필수", tone: "warning" },
+          ],
+          focusIndex: 2,
+        },
+        { callId: "c1", sessionId: null, signal: new AbortController().signal }
+      )) as { ok: boolean; count: number; focusedPage: number | null };
+      assert.equal(markRes.ok, true);
+      assert.equal(markRes.count, 2);
+      assert.equal(markRes.focusedPage, 24);
+
+      const snapAfter = getResourceMarksSnapshot(pdfPath);
+      // User mark is preserved alongside 2 AI marks!
+      assert.equal(snapAfter.marks.filter((m) => m.author === "user").length, 1);
+      assert.equal(snapAfter.marks.filter((m) => m.author === "ai").length, 2);
+
+      // 2) workbenchPayload exposes activeResourceViewer + both user & AI marks
+      const wbAuto = ai.runtime.contexts.autoContexts().find((c) => c.kind === "workbench");
+      assert.ok(wbAuto?.content);
+      const wb = JSON.parse(wbAuto.content!) as {
+        activeResourceViewer?: { path: string; activePage: number; totalPages: number };
+        resourceMarks?: Array<{ author: string; label: string }>;
+      };
+      assert.equal(wb.activeResourceViewer?.path, pdfPath);
+      assert.equal(wb.activeResourceViewer?.activePage, 21);
+      assert.equal(wb.resourceMarks?.length, 3);
+
+      // 3) AI resource.clear_marks clears only AI marks while keeping user mark intact
+      const clearTool = ai.runtime.tools.get("resource.clear_marks");
+      assert.ok(clearTool);
+      await clearTool.run({}, { callId: "c2", sessionId: null, signal: new AbortController().signal });
+      const snapCleared = getResourceMarksSnapshot(pdfPath);
+      assert.equal(snapCleared.marks.filter((m) => m.author === "ai").length, 0);
+      assert.equal(snapCleared.marks.filter((m) => m.author === "user").length, 1);
+    } finally {
+      stop();
+      ai.dispose();
+      rt.dispose();
+      clearResourceMarks(pdfPath);
+      clearResourceViewerState(pdfPath);
     }
   });
 });

@@ -32,6 +32,8 @@ TEXT_EXT = {".txt", ".text", ".log", ".csv", ".tsv"}
 DATA_EXT = {".json", ".yaml", ".yml", ".toml", ".ini", ".cfg"}
 HTML_EXT = {".html", ".htm"}
 PDF_EXT = {".pdf"}
+#: PDF · 오피스 원본 파일 크기 안전선 = 본문 상한 × 이 배수 (그림이 많은 문서도 받는다)
+_CONTAINER_RAW_FACTOR = 16
 CODE_EXT = {
     ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java", ".kt", ".cs",
     ".c", ".h", ".cpp", ".hpp", ".rb", ".php", ".swift", ".scala", ".sql", ".sh", ".ps1", ".css", ".scss",
@@ -78,6 +80,9 @@ def ingest_sources(source_paths: Iterable[str], profile: ScopeProfile) -> Ingest
             rel_inner = path.relative_to(root).as_posix()
             if any(part in DEFAULT_SKIP_DIRS for part in rel_parts[:-1]) and not profile.include:
                 continue
+            # 볼트 지식 덱 폴더(`*.kdeck/`)는 색인 결과물이다 — 원본 폴더를 색인할 때 다시 먹지 않는다
+            if any(part.lower().endswith(".kdeck") or part.lower().endswith(".kdeck.building") for part in rel_parts[:-1]):
+                continue
             # `.vclip/` 웹 스크랩 번들 내부는 정본(`content.md`)과 `assets/` 이미지만 색인하고 `clip.json`/`snapshot.html` 노이즈는 제외
             vclip_idx = next((i for i, p in enumerate(rel_parts[:-1]) if p.lower().endswith(".vclip")), None)
             if vclip_idx is not None:
@@ -100,7 +105,9 @@ def ingest_sources(source_paths: Iterable[str], profile: ScopeProfile) -> Ingest
         except OSError as exc:
             report.skipped.append({"path": rel, "reason": f"읽기 실패: {exc}"})
             continue
-        if size > profile.max_file_bytes:
+        # PDF · 오피스 문서는 파일 크기 대부분이 그림이다 — 상한은 뽑아낸 본문에 건다 (원본은 넉넉한 안전선만)
+        container = ext in PDF_EXT or ext in doc_text.CONVERTERS
+        if size > profile.max_file_bytes * (_CONTAINER_RAW_FACTOR if container else 1):
             report.skipped.append({"path": rel, "reason": f"용량 초과 ({size // 1024}KB)"})
             continue
         try:
@@ -113,6 +120,9 @@ def ingest_sources(source_paths: Iterable[str], profile: ScopeProfile) -> Ingest
             report.skipped.append({"path": rel, "reason": "지원하지 않는 형식(바이너리)"})
             continue
         kind, text, page_starts, title = normalized
+        if container and len(text.encode("utf-8")) > profile.max_file_bytes:
+            report.skipped.append({"path": rel, "reason": f"본문 용량 초과 ({len(text.encode('utf-8')) // 1024}KB)"})
+            continue
         if not text.strip():
             report.skipped.append({"path": rel, "reason": "본문 없음"})
             continue

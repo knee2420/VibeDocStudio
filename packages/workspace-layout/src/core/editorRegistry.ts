@@ -13,6 +13,11 @@ export interface EditorSelectionSnapshot {
   readonly blockIds?: readonly string[];
   readonly slotIds?: readonly string[];
   readonly linkedPaths?: readonly string[];
+  /** PDF / Image visual pointing metadata */
+  readonly page?: number;
+  readonly bbox?: readonly [number, number, number, number];
+  readonly cropDataUrl?: string;
+  readonly mimeType?: string;
 }
 
 export interface EditorAiDirective {

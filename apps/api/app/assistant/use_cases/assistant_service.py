@@ -551,6 +551,10 @@ class AssistantService:
             sel = f"\n선택 칸: {', '.join(wb.selection[:6])}" if wb.selection else ""
             content = (roster(wb, line, edit_scope=wb.scope_label()) or "[작업대] 켜진 출처 없음") + sel + \
                 "\n(전체 지도를 다시 보려면 wb_overview)"
+            # 보고 있는 페이지 · 마크는 자주 바뀐다 — 지도와 달리 매 턴 붙인다
+            viewer = wb.viewer_line()
+            if viewer:
+                content += "\n" + viewer
         item = ContextItem(kind=WORKBENCH_KIND, ref_id="wb:workbench", label="작업대", content=content, role="reference")
         return [item, *rest]
 

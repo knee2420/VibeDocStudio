@@ -355,6 +355,7 @@ class LocalVaultRepository:
                         rootPath=str(root),
                         isDefault=bool(row.get("isDefault", False)),
                         exists=root.exists() and root.is_dir(),
+                        readOnly=bool(row.get("readOnly", False)),
                     )
                 )
             return out
@@ -387,10 +388,15 @@ class LocalVaultRepository:
         name: str,
         root_path: str | None = None,
         explicit_id: str | None = None,
+        read_only: bool = False,
     ) -> VaultSummary:
         clean_name = name.strip()
         if not clean_name:
             raise ValidationError("Vault 이름이 비어 있습니다.")
+
+        clean_root = root_path.strip() if root_path else ""
+        if len(clean_root) >= 2 and clean_root[0] == clean_root[-1] and clean_root[0] in ('"', "'"):
+            clean_root = clean_root[1:-1].strip()
 
         with self._lock:
             rows = self._read_registry_raw()
@@ -403,29 +409,34 @@ class LocalVaultRepository:
                 vault_id = f"{base_id}-{suffix}"
                 suffix += 1
 
-            if root_path and root_path.strip():
-                target_dir = Path(root_path.strip()).expanduser().resolve()
+            if clean_root:
+                target_dir = Path(clean_root).expanduser().resolve()
                 self._assert_mount_allowed(target_dir)
                 if not target_dir.exists():
                     raise NotFoundError(f"지정한 로컬 폴더가 존재하지 않습니다: {target_dir}")
                 if not target_dir.is_dir():
                     raise ValidationError(f"폴더 경로가 아닙니다: {target_dir}")
-                # 이미 동일 경로가 등록돼 있으면 기존 항목 반환
+                # 이미 동일 경로가 등록돼 있으면 기존 항목 반환 (readOnly 설정은 최신 요청 반영)
                 for r in rows:
                     if Path(str(r["rootPath"])).resolve() == target_dir:
+                        if bool(r.get("readOnly", False)) != bool(read_only):
+                            r["readOnly"] = bool(read_only)
+                            self._write_registry_raw(rows)
                         return self.get_vault_summary(str(r["id"]))
             else:
                 target_dir = (self._vaults_dir / vault_id).resolve()
                 self._assert_mount_allowed(target_dir)
                 target_dir.mkdir(parents=True, exist_ok=True)
 
-            (target_dir / VIBE_META_DIR).mkdir(parents=True, exist_ok=True)
+            if not read_only:
+                (target_dir / VIBE_META_DIR).mkdir(parents=True, exist_ok=True)
             rows.append(
                 {
                     "id": vault_id,
                     "name": clean_name,
                     "rootPath": str(target_dir),
                     "isDefault": False,
+                    "readOnly": bool(read_only),
                 }
             )
             self._write_registry_raw(rows)
@@ -435,6 +446,7 @@ class LocalVaultRepository:
                 rootPath=str(target_dir),
                 isDefault=False,
                 exists=True,
+                readOnly=bool(read_only),
             )
 
     def unregister_vault(self, vault_id: str) -> None:
@@ -674,8 +686,9 @@ class LocalVaultRepository:
         if not src.exists():
             raise NotFoundError(f"대상을 찾을 수 없습니다: {norm_old}")
 
-        cleaned_new = normalize_rel_path(new_name_or_path)
-        if "/" in cleaned_new:
+        raw_new = new_name_or_path.strip()
+        cleaned_new = normalize_rel_path(raw_new)
+        if "/" in raw_new or "\\" in raw_new:
             target_rel = cleaned_new
         else:
             parent_rel = "" if "/" not in norm_old else norm_old.rsplit("/", 1)[0]
@@ -728,7 +741,7 @@ class LocalVaultRepository:
         if norm_folder and (not folder.exists() or not folder.is_dir()):
             raise NotFoundError(f"대상 폴더가 존재하지 않습니다: {norm_folder}")
 
-        dest_rel = f"{norm_folder}/{src.name}" if norm_folder else src.name
+        dest_rel = f"{norm_folder}/{src.name}" if norm_folder else f"/{src.name}"
         return self.rename_entry(vault_id, norm_src, dest_rel, client_id=client_id)
 
     def duplicate_entry(
@@ -801,14 +814,15 @@ class LocalVaultRepository:
 
     # --- 볼트 귀속 `.vibe/` 세션 & 파생 캐시 ---
 
-    def _vibe_meta_path(self, vault_id: str, filename: str) -> Path:
+    def _vibe_meta_path(self, vault_id: str, filename: str, *, create_dir: bool = True) -> Path:
         root = self._get_vault_root(vault_id)
         meta_dir = root / VIBE_META_DIR
-        meta_dir.mkdir(parents=True, exist_ok=True)
+        if create_dir:
+            meta_dir.mkdir(parents=True, exist_ok=True)
         return meta_dir / filename
 
     def read_workspace_session(self, vault_id: str) -> VaultSessionPayload:
-        path = self._vibe_meta_path(vault_id, WORKSPACE_SESSION_FILE)
+        path = self._vibe_meta_path(vault_id, WORKSPACE_SESSION_FILE, create_dir=False)
         raw = read_json(path, default=None)
         if isinstance(raw, dict):
             try:
@@ -818,13 +832,13 @@ class LocalVaultRepository:
         return VaultSessionPayload()
 
     def write_workspace_session(self, vault_id: str, payload: VaultSessionPayload) -> VaultSessionPayload:
-        path = self._vibe_meta_path(vault_id, WORKSPACE_SESSION_FILE)
+        path = self._vibe_meta_path(vault_id, WORKSPACE_SESSION_FILE, create_dir=True)
         next_payload = payload.model_copy(update={"updatedAt": int(time.time() * 1000)})
         write_json(path, next_payload.model_dump())
         return next_payload
 
     def read_metadata_cache(self, vault_id: str) -> VaultMetadataCachePayload:
-        path = self._vibe_meta_path(vault_id, METADATA_CACHE_FILE)
+        path = self._vibe_meta_path(vault_id, METADATA_CACHE_FILE, create_dir=False)
         raw = read_json(path, default=None)
         if isinstance(raw, dict):
             try:
@@ -834,7 +848,7 @@ class LocalVaultRepository:
         return VaultMetadataCachePayload()
 
     def write_metadata_cache(self, vault_id: str, payload: VaultMetadataCachePayload) -> VaultMetadataCachePayload:
-        path = self._vibe_meta_path(vault_id, METADATA_CACHE_FILE)
+        path = self._vibe_meta_path(vault_id, METADATA_CACHE_FILE, create_dir=True)
         next_payload = payload.model_copy(update={"updatedAt": int(time.time() * 1000)})
         write_json(path, next_payload.model_dump())
         return next_payload

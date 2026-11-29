@@ -39,6 +39,8 @@ class Server:
         self.session_id = session_id
         self._cache: dict[str, tuple[float, WorkspaceIndex]] = {}
         self.proposals = ProposalStore(state_dir)
+        #: 대화별 PDF 쪽 읽기 흔적 (ws_read_pdf 가 쪽을 차례로 넘기는지 본다)
+        self._pdf_trails: dict[str, dict[str, list[int]]] = {}
 
     def _resolve_session(self, conversation_id: str) -> str:
         if self.session_id:
@@ -103,7 +105,7 @@ class Server:
                                        session_id=session, conversation_id=conv,
                                        cards=lambda: cards_for(wb, self.store, session))
         else:
-            tools = WorkspaceTools(index, reads=reads)
+            tools = WorkspaceTools(index, reads=reads, pdf_trail=self._pdf_trails.setdefault(conv or session, {}))
         started = time.time()
         try:
             return tools.call(name, args)

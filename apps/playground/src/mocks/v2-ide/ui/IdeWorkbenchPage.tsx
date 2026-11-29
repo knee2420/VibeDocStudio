@@ -60,9 +60,23 @@ import {
   type WorkspaceTab,
 } from "@vibe/workspace-layout/core";
 
-import { createV2AiWorkspace, vaultPathContext, type V2AiWorkspace } from "@vibe/ai-vault";
+import {
+  buildVisualMarkContextRef,
+  createV2AiWorkspace,
+  vaultPathContext,
+  type V2AiWorkspace,
+} from "@vibe/ai-vault";
 import { scrapeAndSaveWebClipBundle } from "../model/clipClient";
-import { openResourceTagInPair } from "../model/resourceHighlightBus";
+import { deckContextActions, deckFilePresentation, deckFolderPresentation } from "./deckExplorer";
+import {
+  clearResourceMarks,
+  getActiveResourceViewerState,
+  getResourceMarksSnapshot,
+  openResourceTagInPair,
+  resolveResourceVaultPath,
+  setResourceMarks,
+  subscribeAttachResourceMarkToAi,
+} from "../model/resourceHighlightBus";
 import {
   dispatchAssetHubCommand,
   subscribeAguiAssetFunnel,
@@ -87,6 +101,7 @@ import {
   bootstrapIdeWorkbench,
   createOrMountWorkbenchVault,
   mountDirectLocalFolderWorkbench,
+  sanitizeLocalFolderPath,
   type IdeLogEntry,
   type IdeWorkbenchRuntime,
 } from "../model/useIdeWorkbench";
@@ -422,7 +437,11 @@ interface IdeWorkbenchViewProps {
   readonly vaults: readonly LocalVaultSummary[];
   readonly isDirectLocalMount: boolean;
   readonly onSwitchVault: (vaultId: string) => void;
-  readonly onCreateOrMountVault: (name: string, rootPath?: string) => Promise<void>;
+  readonly onCreateOrMountVault: (
+    name: string,
+    rootPath?: string,
+    readOnly?: boolean
+  ) => Promise<void>;
   readonly onMountDirectLocalFolder: (
     rootPath: string,
     name: string,
@@ -487,12 +506,118 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
             openInPair: (targetPath) =>
               runtime.openFileInPairTabGroup(targetPath, { sourcePath }),
           }),
+        markResource: (cmd) => {
+          const activeViewer = getActiveResourceViewerState(
+            runtime.layout.getState().getActiveTab()?.resourceId ?? null
+          );
+          const resolved = cmd.path
+            ? resolveResourceVaultPath(runtime.vault, cmd.path, cmd.sourcePath)
+            : activeViewer?.path ?? null;
+          if (!resolved) {
+            return {
+              ok: false,
+              targetPath: null,
+              count: 0,
+              opened: false,
+              error: cmd.path
+                ? `대상 리소스 파일을 찾을 수 없습니다: ${cmd.path}`
+                : "현재 열려 있는 PDF 또는 이미지 뷰어가 없습니다. path 를 지정해 주세요.",
+            };
+          }
+          const snap = setResourceMarks(
+            resolved,
+            cmd.marks.map((m) => ({
+              author: "ai" as const,
+              page: m.page,
+              bbox: m.bbox,
+              quoteText: m.quote,
+              label: m.label,
+              note: m.note,
+              tone: m.tone ?? "evidence",
+            })),
+            {
+              mode: cmd.mode ?? "replace",
+              author: "ai",
+              focusIndex: cmd.focusIndex ?? 1,
+            }
+          );
+          // 대상 파일이 아직 화면에 열려 있지 않으면 페어 탭으로 자동 오픈
+          const isOpen = getAllGroups(runtime.layout.getState().root).some((g) =>
+            g.tabs.some((t) => t.resourceId === resolved)
+          );
+          if (!isOpen) {
+            runtime.openFileInPairTabGroup(resolved, { sourcePath: cmd.sourcePath });
+          }
+          const focused = snap.marks.find((m) => m.id === snap.focusedMarkId) ?? snap.marks[0] ?? null;
+          runtime.pushLog(
+            "composer",
+            "ok",
+            `AI 마킹 ${cmd.marks.length}건 -> ${resolved}${focused?.page ? ` (p.${focused.page})` : ""}`
+          );
+          return {
+            ok: true,
+            targetPath: resolved,
+            count: cmd.marks.length,
+            focusedPage: focused?.page ?? null,
+            opened: true,
+          };
+        },
+        clearResourceMarks: (pathArg) => {
+          const activeViewer = getActiveResourceViewerState(
+            runtime.layout.getState().getActiveTab()?.resourceId ?? null
+          );
+          const resolved = pathArg
+            ? resolveResourceVaultPath(runtime.vault, pathArg)
+            : activeViewer?.path ?? null;
+          if (!resolved) return { ok: false, targetPath: null };
+          clearResourceMarks(resolved, "ai");
+          return { ok: true, targetPath: resolved };
+        },
+        getActiveResourceViewer: () => {
+          const tabPath = runtime.layout.getState().getActiveTab()?.resourceId ?? null;
+          const viewer = getActiveResourceViewerState(tabPath);
+          if (!viewer) return null;
+          const snap = getResourceMarksSnapshot(viewer.path);
+          return {
+            path: viewer.path,
+            kind: viewer.kind,
+            activePage: viewer.activePage,
+            totalPages: viewer.totalPages,
+            marks: snap.marks.map((m) => ({
+              id: m.id,
+              author: m.author,
+              index: m.index,
+              page: m.page,
+              bbox: m.bbox,
+              label: m.label,
+              note: m.note,
+              quoteText: m.quoteText,
+              tone: m.tone,
+            })),
+          };
+        },
         getTextSelection: () => {
           const sel = runtime.getActiveSelection();
-          // 글 선택(.md · .ref) · 아웃라인 불릿 선택 → "선택한 글" 첨부 후보
-          return sel && (sel.kind === "text" || sel.kind === "outline-nodes")
-            ? { resourceId: sel.resourceId, text: sel.text, summary: sel.summary }
-            : null;
+          if (!sel) return null;
+          // 글 선택(.md · .ref) · 아웃라인 불릿 선택 · PDF/이미지 시각 영역 포인팅 → 첨부 후보
+          if (
+            sel.kind === "text" ||
+            sel.kind === "outline-nodes" ||
+            sel.cropDataUrl ||
+            sel.bbox
+          ) {
+            return {
+              resourceId: sel.resourceId,
+              text: sel.text,
+              summary: sel.summary,
+              nodeIds: sel.nodeIds,
+              page: sel.page,
+              bbox: sel.bbox,
+              cropDataUrl: sel.cropDataUrl,
+              mimeType: sel.mimeType,
+            };
+          }
+          return null;
         },
         getEditorSelection: () => runtime.getActiveSelection(),
         pushLog: (level, message) => runtime.pushLog("composer", level, message),
@@ -529,6 +654,28 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
     // StrictMode 의 정리 → 재마운트에도 도구 · 제공자가 남도록 등록만 걸고 푼다
     return ai.start();
   }, [ai]);
+  useEffect(() => {
+    return subscribeAttachResourceMarkToAi((mark, prompt) => {
+      const ref = buildVisualMarkContextRef({
+        id: mark.id,
+        path: mark.targetPath,
+        summary: `${basename(mark.targetPath)}${mark.page ? ` p.${mark.page}` : ""} · ${mark.label}`,
+        page: mark.page,
+        bbox: mark.bbox,
+        text: mark.quoteText || mark.note || mark.label,
+        cropDataUrl: mark.cropDataUrl,
+        mimeType: "image/png",
+      });
+      setShowComposer(true);
+      setFocusAiSeq((n) => n + 1);
+      ai.attachContexts([ref], prompt);
+      runtime.pushLog(
+        "composer",
+        "ok",
+        `시각 포인팅 첨부 -> ${mark.targetPath}${mark.page ? ` p.${mark.page}` : ""}${mark.bbox ? ` @bbox(${mark.bbox.join(",")})` : ""}`
+      );
+    });
+  }, [ai, runtime]);
   useEffect(() => (shouldInstallPerfProbe() ? installV2PerfProbe(runtime) : undefined), [runtime]);
   useEffect(() => {
     // 페이지를 떠나면 서버 세션(agy 프로세스)을 바로 놓는다 (bfcache 보관은 둔다) — studio @/shared/ai 와 같다
@@ -897,9 +1044,12 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
           runtime.pushLog("composer", "info", `toggled AI resource folder: ${clean || "/"}`);
         },
       },
+      ...deckContextActions(ai),
     ],
     [openImportReferenceModal, runtime, ai]
   );
+  // 볼트 지식 덱 상태 — 탐색기 배지(원본 · 덱 폴더)가 따라 그린다
+  const deckList = useStore(ai.decks.store, (st) => st.decks);
 
   // Global IDE keyboard shortcuts
   useEffect(() => {
@@ -1467,7 +1617,10 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
                   vaultName={runtime.vault.name}
                   fileCreateSchemas={fileCreateSchemas}
                   customContextActions={explorerContextActions}
-                  resolveFilePresentation={resolveExplorerFilePresentation}
+                  resolveFilePresentation={(node, vault) =>
+                    resolveExplorerFilePresentation(node, vault) ?? deckFilePresentation(deckList, node.path)
+                  }
+                  resolveFolderPresentation={(path) => deckFolderPresentation(deckList, path)}
                   onToggleProjectFolder={({ oldPath, newPath, isProject }) => {
                     runtime.pushLog(
                       "explorer",
@@ -1818,6 +1971,11 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
                               현재
                             </span>
                           )}
+                          {v.readOnly && (
+                            <span className="rounded bg-amber-500/15 px-1 py-0.2 text-[10px] text-amber-300">
+                              RO
+                            </span>
+                          )}
                         </div>
                         <span className="block truncate font-code text-[10px] text-[var(--obs-text-faint,#666666)]">
                           {v.rootPath}
@@ -1844,7 +2002,7 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
             <form
               onSubmit={async (ev) => {
                 ev.preventDefault();
-                const trimmedPath = newVaultPath.trim();
+                const trimmedPath = sanitizeLocalFolderPath(newVaultPath);
                 const trimmedName = newVaultName.trim();
                 if (vaultActionBusy) return;
                 if (!trimmedPath && (runtime.mode !== "local" || isDirectLocalMount || !trimmedName)) {
@@ -1854,13 +2012,17 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
                 setVaultActionError(null);
                 try {
                   if (trimmedPath) {
-                    await onMountDirectLocalFolder(
-                      trimmedPath,
-                      trimmedName || trimmedPath.split(/[\\/]/).filter(Boolean).pop() || "Local Vault",
-                      mountReadOnly
-                    );
+                    const resolvedName =
+                      trimmedName ||
+                      trimmedPath.split(/[\\/]/).filter(Boolean).pop() ||
+                      "Local Vault";
+                    if (runtime.mode === "local" && !isDirectLocalMount) {
+                      await onCreateOrMountVault(resolvedName, trimmedPath, mountReadOnly);
+                    } else {
+                      await onMountDirectLocalFolder(trimmedPath, resolvedName, mountReadOnly);
+                    }
                   } else {
-                    await onCreateOrMountVault(trimmedName, undefined);
+                    await onCreateOrMountVault(trimmedName, undefined, false);
                   }
                   setNewVaultName("");
                   setNewVaultPath("");
@@ -2045,11 +2207,14 @@ export const IdeWorkbenchPage: React.FC = () => {
     setBootSeq((n) => n + 1);
   }, []);
 
-  const handleCreateOrMountVault = useCallback(async (name: string, rootPath?: string) => {
-    const created = await createOrMountWorkbenchVault(name, rootPath);
-    setRequestedVaultId(created.id);
-    setBootSeq((n) => n + 1);
-  }, []);
+  const handleCreateOrMountVault = useCallback(
+    async (name: string, rootPath?: string, readOnly?: boolean) => {
+      const created = await createOrMountWorkbenchVault(name, rootPath, { readOnly });
+      setRequestedVaultId(created.id);
+      setBootSeq((n) => n + 1);
+    },
+    []
+  );
 
   const handleMountDirectLocalFolder = useCallback(
     async (rootPath: string, name: string, readOnly: boolean) => {
@@ -2059,13 +2224,17 @@ export const IdeWorkbenchPage: React.FC = () => {
         readOnly,
       });
       setDirectMountSeq((n) => n + 1);
+      const mergedVaults = [
+        ...bootState.vaults.filter((v) => !res.vaults.some((nv) => nv.id === v.id)),
+        ...res.vaults.map((nv) => ({ ...nv, readOnly })),
+      ];
       swapRuntime({
         runtime: res.runtime,
-        vaults: bootState.isDirectLocalMount ? res.vaults : bootState.vaults,
+        vaults: mergedVaults,
         isDirectLocalMount: true,
       });
     },
-    [bootState.isDirectLocalMount, bootState.vaults, swapRuntime]
+    [bootState.vaults, swapRuntime]
   );
 
   const handleReturnToDefaultVault = useCallback(() => {

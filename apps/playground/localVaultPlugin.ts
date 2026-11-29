@@ -211,7 +211,14 @@ export function localVaultBridgePlugin(): Plugin {
 
         if (subPath === "/api/vaults" && method === "POST") {
           const body = await readJsonBody(req);
-          const rawRoot = typeof body.rootPath === "string" ? body.rootPath.trim() : "";
+          let rawRoot = typeof body.rootPath === "string" ? body.rootPath.trim() : "";
+          if (
+            rawRoot.length >= 2 &&
+            ((rawRoot.startsWith('"') && rawRoot.endsWith('"')) ||
+              (rawRoot.startsWith("'") && rawRoot.endsWith("'")))
+          ) {
+            rawRoot = rawRoot.slice(1, -1).trim();
+          }
           if (!rawRoot) {
             sendJson(res, 400, { detail: "rootPath is required" });
             return;

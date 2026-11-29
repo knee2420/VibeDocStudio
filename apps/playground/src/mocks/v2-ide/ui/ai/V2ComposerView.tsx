@@ -77,8 +77,11 @@ function useAutoContexts(
     };
     recompute();
     const off = subscribe(schedule);
+    // 지식 덱 스킬 켜기 · 끄기 · 칩에서 빼기 · 덱 ON/OFF 도 첨부를 바꾼다
+    const offDecks = ai.decks.store.subscribe(schedule);
     return () => {
       off();
+      offDecks();
       if (timer) clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

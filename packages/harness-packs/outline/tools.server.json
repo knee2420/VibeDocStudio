@@ -5,9 +5,18 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "path": { "type": "string", "description": "볼트 상대 .outline 경로 (생략 시 활성 .outline)" },
-        "rootNodeId": { "type": "string", "description": "특정 서브트리 루트 nodeId (생략 시 전체)" },
-        "maxDepth": { "type": "integer", "description": "표시 최대 깊이 (기본 4)" }
+        "path": {
+          "type": "string",
+          "description": "볼트 상대 .outline 경로 (생략 시 활성 .outline)"
+        },
+        "rootNodeId": {
+          "type": "string",
+          "description": "특정 서브트리 루트 nodeId (생략 시 전체)"
+        },
+        "maxDepth": {
+          "type": "integer",
+          "description": "표시 최대 깊이 (기본 4)"
+        }
       }
     }
   },
@@ -17,9 +26,18 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "path": { "type": "string", "description": "볼트 상대 .outline 경로 (생략 시 활성 .outline)" },
-        "nodeId": { "type": "string", "description": "조회할 노드 id (생략 시 루트 전체)" },
-        "depth": { "type": "integer", "description": "하위 탐색 깊이 (기본 3)" }
+        "path": {
+          "type": "string",
+          "description": "볼트 상대 .outline 경로 (생략 시 활성 .outline)"
+        },
+        "nodeId": {
+          "type": "string",
+          "description": "조회할 노드 id (생략 시 루트 전체)"
+        },
+        "depth": {
+          "type": "integer",
+          "description": "하위 탐색 깊이 (기본 3)"
+        }
       }
     }
   },
@@ -29,10 +47,22 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "path": { "type": "string", "description": "볼트 상대 .outline 경로 (생략 시 활성 .outline)" },
-        "query": { "type": "string", "description": "검색어" },
-        "tag": { "type": "string", "description": "지시어 필터 (예: view:table, doc:blog)" },
-        "hasFile": { "type": "boolean", "description": "true 면 파일 첨부가 있는 노드만" }
+        "path": {
+          "type": "string",
+          "description": "볼트 상대 .outline 경로 (생략 시 활성 .outline)"
+        },
+        "query": {
+          "type": "string",
+          "description": "검색어"
+        },
+        "tag": {
+          "type": "string",
+          "description": "지시어 필터 (예: view:table, doc:blog)"
+        },
+        "hasFile": {
+          "type": "boolean",
+          "description": "true 면 파일 첨부가 있는 노드만"
+        }
       }
     }
   },
@@ -42,33 +72,56 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "path": { "type": "string", "description": "생성할 볼트 상대 .outline 경로 (예: 재편 계획/볼트_재편_계획.outline)" },
-        "title": { "type": "string", "description": "아웃라인 문서 제목 (생략 시 파일명)" },
+        "path": {
+          "type": "string",
+          "description": "생성할 볼트 상대 .outline 경로 (예: 재편 계획/볼트_재편_계획.outline)"
+        },
+        "title": {
+          "type": "string",
+          "description": "아웃라인 문서 제목 (생략 시 파일명)"
+        },
         "rootNodes": {
           "type": "array",
           "description": "초기 루트 불릿 배열. 각 항목은 {text: string, note?: string, nodeType?: string, file?: {target: string}, children?: [...]} 형식 (중첩 자식은 children 사용, id 는 서버가 자동 발급)",
-          "items": { "type": "object" }
+          "items": {
+            "type": "object"
+          }
         }
       },
-      "required": ["path"]
+      "required": [
+        "path"
+      ]
     }
   },
   {
     "name": "ol_propose_patch",
-    "description": "기존 .outline 에 TreePatchRequest 배열을 검증·린트해 Staged 변경안으로 제출한다(원본 미덮어씀). op: replace({id,text}) | insert_after({targetId,inside?,items:[{text,note?,file?,children?}]}) | insert_before({targetId,items}) | move({ids,under,inside?}) | delete({id,recursively?}) | set_note({id,note}) | set_node_type({id,nodeType}) | set_file({id,file:{target}}) | set_view_mode({id,viewMode}) | complete({id}) | uncomplete({id}). 근거·린트 규칙은 outline 규칙 참조.",
+    "description": "기존 .outline 에 TreePatchRequest 배열을 검증·린트해 Staged 변경안으로 제출한다(원본 미덮어씀). replace={op,id,text}(items 불가) | insert_after={op,targetId,inside?,items:[{text,note?,file?,children?}]} | insert_before={op,targetId,items} | move={op,ids,under,inside?} | delete={op,id,recursively?} | set_note | set_file={op,id,file:{target}}. 린트·근거 규칙은 outline 규칙 참조.",
     "inputSchema": {
       "type": "object",
       "properties": {
-        "path": { "type": "string", "description": ".outline 경로 (생략 시 활성 파일)" },
-        "summary": { "type": "string", "description": "변경안 한 줄 요약" },
-        "baseHash": { "type": "string", "description": "ol_read 지문 (생략 시 자동)" },
+        "path": {
+          "type": "string",
+          "description": ".outline 경로 (생략 시 활성 파일)"
+        },
+        "summary": {
+          "type": "string",
+          "description": "변경안 한 줄 요약"
+        },
+        "baseHash": {
+          "type": "string",
+          "description": "ol_read 지문 (생략 시 자동)"
+        },
         "requests": {
           "type": "array",
           "description": "TreePatchRequest 배열 (하위 삽입은 insert_after+inside=true+items, 근거는 <<resource: 경로 | 발췌>>)",
-          "items": { "type": "object" }
+          "items": {
+            "type": "object"
+          }
         }
       },
-      "required": ["requests"]
+      "required": [
+        "requests"
+      ]
     }
   },
   {
@@ -77,20 +130,49 @@
     "inputSchema": {
       "type": "object",
       "properties": {
-        "path": { "type": "string", "description": ".outline 경로 (생략 시 활성 파일)" },
-        "nodeId": { "type": "string", "description": "대상 노드 id" },
-        "target": { "type": "string", "description": "볼트 상대 리소스 경로" },
+        "path": {
+          "type": "string",
+          "description": ".outline 경로 (생략 시 활성 파일)"
+        },
+        "nodeId": {
+          "type": "string",
+          "description": "대상 노드 id"
+        },
+        "target": {
+          "type": "string",
+          "description": "볼트 상대 리소스 경로"
+        },
         "mode": {
           "type": "string",
-          "enum": ["resource", "file", "img-token", "wikilink"],
+          "enum": [
+            "resource",
+            "file",
+            "img-token",
+            "wikilink"
+          ],
           "description": "file(이미지 첨부,.vclip불가) | resource(근거 인용 <<resource:경로|발췌>>) | img-token([img:캡션->경로]) | wikilink([[이름]],.vclip불가)"
         },
-        "quote": { "type": "string", "description": "mode=resource 원문 발췌" },
-        "anchor": { "type": "string", "description": "선택 위치 앵커 (#p5, #L10-L12, #bbox(...))" },
-        "caption": { "type": "string", "description": "img-token 캡션" },
-        "insertInside": { "type": "boolean", "description": "자식 삽입 여부 (기본 true)" }
+        "quote": {
+          "type": "string",
+          "description": "mode=resource 원문 발췌"
+        },
+        "anchor": {
+          "type": "string",
+          "description": "선택 위치 앵커 (#p5, #L10-L12, #bbox(...))"
+        },
+        "caption": {
+          "type": "string",
+          "description": "img-token 캡션"
+        },
+        "insertInside": {
+          "type": "boolean",
+          "description": "자식 삽입 여부 (기본 true)"
+        }
       },
-      "required": ["nodeId", "target"]
+      "required": [
+        "nodeId",
+        "target"
+      ]
     }
   }
 ]

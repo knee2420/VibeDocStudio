@@ -14,6 +14,7 @@ class VaultSummary(BaseModel):
     rootPath: str
     isDefault: bool = False
     exists: bool = True
+    readOnly: bool = False
 
 
 class VaultListResponse(BaseModel):
@@ -25,6 +26,7 @@ class CreateVaultRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     rootPath: str | None = None
     id: str | None = None
+    readOnly: bool = False
 
 
 class VaultAppState(BaseModel):

@@ -125,6 +125,20 @@ describe("@vibe/file-explorer — Headless Obsidian Parity", () => {
     assert.deepEqual(moved, ["02. Archive/Spec.outline"]);
     assert.equal(vault.exists("02. Archive/Spec.outline"), true);
     assert.equal(explorer.getState().expandedPaths.has("02. Archive"), true);
+
+    // Move nested folder & file to Vault root ("")
+    assert.equal(explorer.getState().canDrop(["01. Docs/Notes"], ""), true);
+    const movedRootFolder = explorer.getState().dropPaths(["01. Docs/Notes"], "");
+    assert.deepEqual(movedRootFolder, ["Notes"]);
+    assert.equal(vault.exists("01. Docs/Notes"), false);
+    assert.equal(vault.exists("Notes/Deep.md"), true);
+
+    // clearSelection also clears focusedPath so toolbar creation targets Vault root
+    explorer.getState().selectSingle("01. Docs");
+    assert.equal(explorer.getState().focusedPath, "01. Docs");
+    explorer.getState().clearSelection();
+    assert.equal(explorer.getState().selectedPaths.size, 0);
+    assert.equal(explorer.getState().focusedPath, null);
     explorer.getState().dispose();
   });
 

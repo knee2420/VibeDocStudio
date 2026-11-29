@@ -37,11 +37,14 @@ class KnowledgeToolbox:
     """assistant 의 `ServerToolbox` 포트 구현."""
 
     def __init__(self, files: DeckFiles, skill_dir: Optional[Path] = None,
-                 deck_exists: Optional[Callable[[str], bool]] = None) -> None:
+                 deck_exists: Optional[Callable[[str], bool]] = None,
+                 vault_sources: Optional[Callable[[str], list[str]]] = None) -> None:
         self._files = files
         self._skill_dir = skill_dir
         self._readers: dict[str, DeckReader] = {}
         self._deck_exists = deck_exists
+        #: 볼트 덱이면 덱 id → 원본의 볼트 상대 경로들 (카드 근거를 화면의 원본 파일로 잇는다)
+        self._vault_sources = vault_sources
 
     # --- 포트 ----------------------------------------------------------------------
 
@@ -102,6 +105,38 @@ class KnowledgeToolbox:
 
     # --- 내부 ----------------------------------------------------------------------
 
+    def vault_path(self, deck_id: str, anchor_source: str) -> Optional[str]:
+        """카드 원본 이름(`RFP.pdf` · `사업/메모.md`) → 볼트 상대 경로. 볼트 덱이 아니면 None."""
+        if not self._vault_sources or not anchor_source:
+            return None
+        try:
+            sources = self._vault_sources(split_scope_ref(deck_id)[0]) or []
+        except Exception:
+            return None
+        name = anchor_source.replace("\\", "/").split("#", 1)[0]
+        for src in sources:
+            base = src.rsplit("/", 1)[-1]
+            parent = src.rsplit("/", 1)[0] if "/" in src else ""
+            if name == base or name.startswith(base + "/"):  # 파일 원본 · 폴더 원본(접두가 폴더 이름)
+                return f"{parent}/{name}" if parent else name
+        return None
+
+    def _with_vault_paths(self, deck_id: str, value: Any) -> Any:
+        """도구 결과의 `source` 옆에 `vaultPath` 를 붙인다 — ws_read_pdf · resource.mark 에 바로 쓴다."""
+        if not self._vault_sources:
+            return value
+        if isinstance(value, list):
+            return [self._with_vault_paths(deck_id, v) for v in value]
+        if isinstance(value, dict):
+            out = {k: self._with_vault_paths(deck_id, v) for k, v in value.items()}
+            src = value.get("source")
+            if isinstance(src, str) and "vaultPath" not in out:
+                vp = self.vault_path(deck_id, src)
+                if vp:
+                    out["vaultPath"] = vp
+            return out
+        return value
+
     def _reader(self, ref: str) -> Optional[DeckReader]:
         """덱 읽기 — `ref` 에 섹션 표시가 있으면 그 섹션만 보이는 창을 준다."""
         deck_id, sections = split_scope_ref(ref)
@@ -125,6 +160,9 @@ class KnowledgeToolbox:
         raise ValueError(f"덱이 여러 개 첨부됐습니다. deckId 를 지정하세요: {', '.join(by_id)}")
 
     def _run_one(self, name: str, args: dict[str, Any], deck_id: str) -> dict[str, Any]:
+        return self._with_vault_paths(deck_id, self._run_raw(name, args, deck_id))
+
+    def _run_raw(self, name: str, args: dict[str, Any], deck_id: str) -> dict[str, Any]:
         reader = self._reader(deck_id)
         if reader is None:
             raise FileNotFoundError(f"덱이 아직 색인되지 않았습니다: {deck_id}")
@@ -165,10 +203,14 @@ class KnowledgeToolbox:
         sha = next((s.get("sha") for s in reader.manifest().get("sources", []) if s.get("path") == source_path), None)
         elements = "; ".join(f"{e['name']}: {e.get('detail', '')}" for e in card["elements"][:8])
         excerpt = f"[{card['title']}] {card['summary']}\n요소: {elements}\n원문:\n{src['text']}"
+        page = card.get("page")
+        vault_path = self.vault_path(deck_id, source_path)
         return {
             "kind": EVIDENCE_KCARD, "refId": f"{deck_id}:{card_id}", "label": f"{card_id} {card['title']}",
             "deckId": deck_id, "cardId": card_id, "sourcePath": source_path, "lines": lines, "sourceSha": sha,
             "excerpt": excerpt, "tier": tier,
+            **({"page": page} if page else {}),
+            **({"vaultPath": vault_path} if vault_path else {}),
         }
 
     def resolve_evidence(self, locators: list[dict[str, Any]]) -> list[dict[str, Any]]:

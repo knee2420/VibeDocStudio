@@ -114,6 +114,36 @@ def test_vault_default_crud_session_cache_and_guardrails(tmp_path: Path, monkeyp
         assert mv_res.status_code == 200
         assert mv_res.json()["newPath"] == "01. Docs/Renamed.md"
 
+        # 최상위(루트: "")로 파일 및 하위 폴더 이동 검증
+        sub_folder = client.post(
+            "/api/vaults/default-vault/folder",
+            json={"path": "01. Docs/NestedFolder"},
+        )
+        assert sub_folder.status_code == 200
+        mv_root_folder = client.post(
+            "/api/vaults/default-vault/move",
+            json={"sourcePath": "01. Docs/NestedFolder", "targetFolderPath": ""},
+        )
+        assert mv_root_folder.status_code == 200
+        assert mv_root_folder.json()["newPath"] == "NestedFolder"
+        assert (default_root / "NestedFolder").is_dir()
+        assert not (default_root / "01. Docs" / "NestedFolder").exists()
+
+        mv_root_file = client.post(
+            "/api/vaults/default-vault/move",
+            json={"sourcePath": "01. Docs/Renamed.md", "targetFolderPath": ""},
+        )
+        assert mv_root_file.status_code == 200
+        assert mv_root_file.json()["newPath"] == "Renamed.md"
+        assert (default_root / "Renamed.md").is_file()
+
+        mv_back = client.post(
+            "/api/vaults/default-vault/move",
+            json={"sourcePath": "Renamed.md", "targetFolderPath": "01. Docs"},
+        )
+        assert mv_back.status_code == 200
+        assert mv_back.json()["newPath"] == "01. Docs/Renamed.md"
+
         dup_res = client.post(
             "/api/vaults/default-vault/duplicate",
             json={"sourcePath": "01. Docs/Renamed.md"},
@@ -159,6 +189,27 @@ def test_vault_default_crud_session_cache_and_guardrails(tmp_path: Path, monkeyp
         )
         assert m_res.status_code == 200
         ext_id = m_res.json()["id"]
+        assert m_res.json()["readOnly"] is False
+
+        # 7b. 따옴표 감싼 로컬 경로 + 읽기 전용 등록 시 .vibe 미생성 및 목록 영구 반영
+        ro_dir = tmp_path / "readonly_external_vault"
+        ro_dir.mkdir()
+        (ro_dir / "Note.md").write_text("# RO", encoding="utf-8")
+
+        ro_res = client.post(
+            "/api/vaults",
+            json={"name": "RO Vault", "rootPath": f'"{ro_dir}"', "readOnly": True},
+        )
+        assert ro_res.status_code == 200
+        ro_body = ro_res.json()
+        assert ro_body["readOnly"] is True
+        assert not (ro_dir / ".vibe").exists()
+        # 세션 읽기 시에도 .vibe 폴더를 새로 만들지 않아야 함
+        assert client.get(f"/api/vaults/{ro_body['id']}/session").status_code == 200
+        assert not (ro_dir / ".vibe").exists()
+        listed_ids = {v["id"]: v for v in client.get("/api/vaults").json()["vaults"]}
+        assert ro_body["id"] in listed_ids
+        assert listed_ids[ro_body["id"]]["readOnly"] is True
 
         st_res = client.put("/api/vaults/state", json={"activeVaultId": ext_id, "theme": "light"})
         assert st_res.status_code == 200

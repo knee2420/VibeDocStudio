@@ -10,4 +10,9 @@
      · `.vdoc` 슬롯 HTML 본문 안에는 `<<resource: ...>>` 꺾쇠 문자열을 절대 직접 쓰지 않는다(그대로 일반 글자로 노출된다).
      · 기존 `.vdoc` 본문은 그대로 유지하면서 리소스(근거)만 찾아 첨부할 때는 **`slots.attachEvidence`** 를 사용한다 (`attachments: [{ slotId, evidence: [{ kind: "resource", sourcePath: "<볼트 상대 경로>", label, lines: [시작, 끝], page?, excerpt: "<실제 원문 발췌>", presentation?: "footnote"|"inline-rationale"|"sidenote"|"quote-embed"|"matrix"|"bound-value", rationale? }] }]`).
      · 본문 수정과 근거 첨부를 동시에 할 때는 `slot.proposeContent` / `slots.proposeBatch` 의 `evidence` 배열에 같은 필드를 채우고 문장 끝에 `<sup data-cite="1"></sup>` 을 맞춘다.
-   - 페어 하이라이팅: 방금 인용한 원천 위치를 사용자 화면의 페어 탭으로 바로 열어 하이라이트해 보여 줄 때는 `resource.reveal(rawTag)` 를 호출한다.
+   - 페어 하이라이팅: 방금 인용한 단일 원천 위치를 페어 탭으로 열어 보여 줄 때는 `resource.reveal(rawTag)` 를 호출한다.
+   - **시각적 공동 자료 분석 & 라이브 화면 마킹 (`ws_read_pdf(with_boxes=true)` → `resource.mark`)**:
+     · 사용자가 PDF/이미지 자료를 열어두고 분석·검토·비교·리스크 점검·질의를 진행할 때는, 글로만 답하거나 아웃라인에 `<<resource:...>>` 만 넣는 데 그치지 말고 **`resource.mark` 로 사용자의 자료 화면 위에 직접 근거 영역·번호·라벨을 마킹**하며 설명한다.
+     · 정확한 박스 좌표를 찍기 위해 PDF 페이지를 분석할 때는 `ws_read_pdf(path, page=N, with_boxes=true)` (또는 `query=...`)로 `0..1000` 정규화 `bbox([ymin, xmin, ymax, xmax])` 를 확인한 뒤 `resource.mark(path, marks=[{ page, bbox, quote, label, note, tone }], mode="replace", focusIndex=1)` 를 호출한다.
+     · `tone` 은 의미에 맞게 구분한다: `evidence`(핵심 사실·근거), `warning`(리스크·제약·주의 조항), `question`(추가 확인·모호한 부분), `highlight`(일반 강조).
+     · 작업대 상태(`workbenchPayload`)에 `activeResourceViewer`(현재 열린 PDF/이미지 경로와 `activePage`)와 `resourceMarks`(사용자와 AI가 화면에 찍어 둔 마크 목록)가 들어 있으면, "지금 보고 있는 페이지", "방금 내가 표시한 부분", "②번 마크" 같은 지시어를 해당 페이지·마크 기준으로 바로 해석한다. 사용자가 크롭 이미지 첨부로 영역을 보냈으면 시각 내용과 좌표·발췌 텍스트를 함께 읽고 답변한다.

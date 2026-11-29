@@ -129,7 +129,12 @@ export async function listLocalVaults(
 
 export async function createOrMountLocalVault(
   apiBaseUrl: string,
-  req: { readonly name: string; readonly rootPath?: string; readonly id?: string },
+  req: {
+    readonly name: string;
+    readonly rootPath?: string;
+    readonly id?: string;
+    readonly readOnly?: boolean;
+  },
   fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis)
 ): Promise<LocalVaultSummary> {
   return fetchJson<LocalVaultSummary>(
@@ -698,7 +703,7 @@ export class LocalApiVaultAdapter implements VaultPort {
         headers: this.writeHeaders(),
         body: JSON.stringify({
           oldPath: res.oldPath,
-          newNameOrPath: res.newPath,
+          newNameOrPath: res.newPath.includes("/") ? res.newPath : `/${res.newPath}`,
           clientId: this.clientId,
         }),
       });
@@ -801,6 +806,7 @@ export class LocalApiVaultAdapter implements VaultPort {
   public async saveWorkspaceSession(
     payload: LocalVaultSessionPayload
   ): Promise<LocalVaultSessionPayload> {
+    if (this.readOnlyFlag) return payload;
     return fetchJson<LocalVaultSessionPayload>(this.fetchFn, this.vaultUrl("/session"), {
       method: "PUT",
       body: JSON.stringify(payload),
@@ -814,6 +820,7 @@ export class LocalApiVaultAdapter implements VaultPort {
   public async saveMetadataCache(
     payload: LocalVaultMetadataCachePayload
   ): Promise<LocalVaultMetadataCachePayload> {
+    if (this.readOnlyFlag) return payload;
     return fetchJson<LocalVaultMetadataCachePayload>(this.fetchFn, this.vaultUrl("/cache"), {
       method: "PUT",
       body: JSON.stringify(payload),

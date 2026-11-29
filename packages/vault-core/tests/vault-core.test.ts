@@ -161,6 +161,14 @@ describe("@vibe/vault-core — MemoryVaultAdapter", () => {
     assert.equal(moveRes.newPath, "archive/docs");
     assert.equal(vault.read("archive/docs/a.outline"), "{}");
     assert.equal(events.filter((e) => e.type === "rename").length, 2);
+
+    // Move nested folder back to vault root ("")
+    const moveRootRes = vault.move("archive/docs", "");
+    assert.equal(moveRootRes.newPath, "docs");
+    assert.equal(vault.exists("archive/docs"), false);
+    assert.equal(vault.read("docs/a.outline"), "{}");
+    assert.equal(vault.read("docs/nested/b.md"), "hello");
+    assert.equal(events.filter((e) => e.type === "rename").length, 3);
   });
 
   it("blocks invalid operations: move into self/descendant, duplicate collisions, illegal names", () => {

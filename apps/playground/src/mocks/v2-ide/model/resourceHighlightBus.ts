@@ -361,3 +361,221 @@ export function openResourceTagInPair(
   openInPair(resolvedPath);
   return true;
 }
+
+// --- 라이브 공동 분석 마킹(AI 마크 + 사용자 포인팅 마크) & 뷰어 상태 버스 ----------------------
+
+export type ResourceMarkAuthor = "ai" | "user";
+export type ResourceMarkTone = "evidence" | "warning" | "question" | "highlight" | "user";
+
+export interface ResourceAnnotationMark {
+  readonly id: string;
+  readonly targetPath: string;
+  readonly author: ResourceMarkAuthor;
+  readonly index: number;
+  readonly page?: number;
+  /** 0..1000 normalized `[ymin, xmin, ymax, xmax]` */
+  readonly bbox?: readonly [number, number, number, number];
+  /** 0..1000 normalized `[y, x]` for click point markers */
+  readonly point?: readonly [number, number];
+  readonly quoteText?: string;
+  readonly label: string;
+  readonly note?: string;
+  readonly tone: ResourceMarkTone;
+  readonly cropDataUrl?: string;
+  readonly createdAt: number;
+}
+
+export interface ResourceMarksSnapshot {
+  readonly marks: readonly ResourceAnnotationMark[];
+  readonly focusedMarkId: string | null;
+}
+
+export interface ResourceViewerSnapshot {
+  readonly path: string;
+  readonly kind: "pdf" | "image";
+  readonly activePage?: number;
+  readonly totalPages?: number;
+  readonly updatedAt: number;
+}
+
+type MarksListener = (snapshot: ResourceMarksSnapshot) => void;
+type AttachMarkListener = (mark: ResourceAnnotationMark, prompt?: string) => void;
+
+const markStores = new Map<string, ResourceMarksSnapshot>();
+const markListeners = new Map<string, Set<MarksListener>>();
+const viewerStates = new Map<string, ResourceViewerSnapshot>();
+let lastActiveViewerPath: string | null = null;
+const attachMarkListeners = new Set<AttachMarkListener>();
+let markSeq = 0;
+
+function reindexMarks(marks: readonly ResourceAnnotationMark[]): ResourceAnnotationMark[] {
+  let aiIdx = 0;
+  let userIdx = 0;
+  return marks.map((m) => {
+    const nextIdx = m.author === "ai" ? ++aiIdx : ++userIdx;
+    return m.index === nextIdx ? m : { ...m, index: nextIdx };
+  });
+}
+
+function emitMarks(normPath: string, snapshot: ResourceMarksSnapshot): void {
+  markStores.set(normPath, snapshot);
+  const subs = markListeners.get(normPath);
+  if (subs) {
+    for (const fn of subs) fn(snapshot);
+  }
+}
+
+export function getResourceMarksSnapshot(targetPath: string): ResourceMarksSnapshot {
+  const norm = normalizeVaultPath(targetPath);
+  return markStores.get(norm) ?? { marks: [], focusedMarkId: null };
+}
+
+export function subscribeResourceMarks(targetPath: string, listener: MarksListener): () => void {
+  const norm = normalizeVaultPath(targetPath);
+  let set = markListeners.get(norm);
+  if (!set) {
+    set = new Set();
+    markListeners.set(norm, set);
+  }
+  set.add(listener);
+  listener(getResourceMarksSnapshot(norm));
+  return () => {
+    set?.delete(listener);
+    if (set && set.size === 0) markListeners.delete(norm);
+  };
+}
+
+export function setResourceMarks(
+  targetPath: string,
+  items: readonly Omit<ResourceAnnotationMark, "id" | "targetPath" | "index" | "createdAt">[],
+  options: {
+    readonly mode?: "replace" | "append";
+    readonly author?: ResourceMarkAuthor;
+    readonly focusIndex?: number;
+  } = {}
+): ResourceMarksSnapshot {
+  const norm = normalizeVaultPath(targetPath);
+  const cur = getResourceMarksSnapshot(norm);
+  const author = options.author ?? "ai";
+  const mode = options.mode ?? "replace";
+  const now = Date.now();
+
+  const preserved =
+    mode === "replace" ? cur.marks.filter((m) => m.author !== author) : [...cur.marks];
+
+  const created: ResourceAnnotationMark[] = items.map((it) => ({
+    ...it,
+    id: `rmk-${++markSeq}-${now.toString(36)}`,
+    targetPath: norm,
+    author: it.author ?? author,
+    index: 0,
+    createdAt: now,
+  }));
+
+  const merged = reindexMarks([...preserved, ...created]);
+  const focusPos = Math.max(1, options.focusIndex ?? 1) - 1;
+  const focused = created[focusPos] ?? created[0] ?? null;
+  const next: ResourceMarksSnapshot = {
+    marks: merged,
+    focusedMarkId: focused ? focused.id : cur.focusedMarkId,
+  };
+  emitMarks(norm, next);
+  return next;
+}
+
+export function addUserResourceMark(
+  targetPath: string,
+  input: Omit<ResourceAnnotationMark, "id" | "targetPath" | "author" | "index" | "tone" | "createdAt"> & {
+    readonly tone?: ResourceMarkTone;
+  }
+): ResourceAnnotationMark {
+  const norm = normalizeVaultPath(targetPath);
+  const cur = getResourceMarksSnapshot(norm);
+  const now = Date.now();
+  const raw: ResourceAnnotationMark = {
+    ...input,
+    id: `umk-${++markSeq}-${now.toString(36)}`,
+    targetPath: norm,
+    author: "user",
+    tone: input.tone ?? "user",
+    index: 0,
+    createdAt: now,
+  };
+  const merged = reindexMarks([...cur.marks, raw]);
+  const stored = merged.find((m) => m.id === raw.id) ?? raw;
+  emitMarks(norm, { marks: merged, focusedMarkId: stored.id });
+  return stored;
+}
+
+export function removeResourceMark(targetPath: string, markId: string): void {
+  const norm = normalizeVaultPath(targetPath);
+  const cur = getResourceMarksSnapshot(norm);
+  const filtered = reindexMarks(cur.marks.filter((m) => m.id !== markId));
+  emitMarks(norm, {
+    marks: filtered,
+    focusedMarkId: cur.focusedMarkId === markId ? null : cur.focusedMarkId,
+  });
+}
+
+export function clearResourceMarks(targetPath: string, author?: ResourceMarkAuthor): void {
+  const norm = normalizeVaultPath(targetPath);
+  const cur = getResourceMarksSnapshot(norm);
+  const remaining = author ? reindexMarks(cur.marks.filter((m) => m.author !== author)) : [];
+  const stillHasFocus = remaining.some((m) => m.id === cur.focusedMarkId);
+  emitMarks(norm, {
+    marks: remaining,
+    focusedMarkId: stillHasFocus ? cur.focusedMarkId : null,
+  });
+}
+
+export function focusResourceMark(targetPath: string, markId: string | null): void {
+  const norm = normalizeVaultPath(targetPath);
+  const cur = getResourceMarksSnapshot(norm);
+  emitMarks(norm, { marks: cur.marks, focusedMarkId: markId });
+}
+
+export function reportResourceViewerState(input: Omit<ResourceViewerSnapshot, "updatedAt">): void {
+  const norm = normalizeVaultPath(input.path);
+  viewerStates.set(norm, { ...input, path: norm, updatedAt: Date.now() });
+  lastActiveViewerPath = norm;
+}
+
+export function clearResourceViewerState(path: string): void {
+  const norm = normalizeVaultPath(path);
+  viewerStates.delete(norm);
+  if (lastActiveViewerPath === norm) {
+    let latest: ResourceViewerSnapshot | null = null;
+    for (const st of viewerStates.values()) {
+      if (!latest || st.updatedAt > latest.updatedAt) latest = st;
+    }
+    lastActiveViewerPath = latest?.path ?? null;
+  }
+}
+
+export function getActiveResourceViewerState(preferredPath?: string | null): ResourceViewerSnapshot | null {
+  if (preferredPath) {
+    const norm = normalizeVaultPath(preferredPath);
+    const hit = viewerStates.get(norm);
+    if (hit) return hit;
+  }
+  if (lastActiveViewerPath) {
+    const hit = viewerStates.get(lastActiveViewerPath);
+    if (hit) return hit;
+  }
+  let latest: ResourceViewerSnapshot | null = null;
+  for (const st of viewerStates.values()) {
+    if (!latest || st.updatedAt > latest.updatedAt) latest = st;
+  }
+  return latest;
+}
+
+export function requestAttachResourceMarkToAi(mark: ResourceAnnotationMark, prompt?: string): void {
+  for (const fn of attachMarkListeners) fn(mark, prompt);
+}
+
+export function subscribeAttachResourceMarkToAi(listener: AttachMarkListener): () => void {
+  attachMarkListeners.add(listener);
+  return () => {
+    attachMarkListeners.delete(listener);
+  };
+}

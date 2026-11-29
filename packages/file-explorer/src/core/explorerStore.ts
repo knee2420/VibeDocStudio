@@ -569,7 +569,11 @@ export function createFileExplorerStore(
       },
 
       clearSelection() {
-        recompute({ selectedPaths: new Set<string>(), selectionAnchorPath: null });
+        recompute({
+          selectedPaths: new Set<string>(),
+          selectionAnchorPath: null,
+          focusedPath: null,
+        });
       },
 
       setFocusedPath(path) {

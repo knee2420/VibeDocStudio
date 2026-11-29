@@ -134,6 +134,11 @@ export interface AiAction {
   /** 이 액션이 보일 표면 id 들 (`slot-richtext`, `slot-selection`, `composer` …). */
   surfaces: string[];
   group?: string;
+  /**
+   * 지시문을 입력창에 넣는 대신 실행할 동작 (예: 스킬 켜기 · 끄기). 있으면 `/명령` 을 고를 때
+   * 이것만 부르고 입력창의 `/…` 를 지운다. `instruction` 은 설명용으로 남겨 둔다.
+   */
+  run?: (input: AiActionInput) => void;
 }
 
 export interface AiActionInput {

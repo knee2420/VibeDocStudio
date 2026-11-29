@@ -90,6 +90,11 @@ export interface FileExplorerProps {
     node: VaultFileNode,
     vault: VaultPort
   ) => FileExplorerPresentationOverride | null;
+  /** Optional resolver to decorate folders (e.g. `.kdeck` knowledge-deck folders). */
+  readonly resolveFolderPresentation?: (
+    path: string,
+    vault: VaultPort
+  ) => FileExplorerPresentationOverride | null;
   readonly onToggleProjectFolder?: (result: {
     readonly oldPath: string;
     readonly newPath: string;
@@ -234,6 +239,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   folderCreateSchemas,
   customContextActions,
   resolveFilePresentation,
+  resolveFolderPresentation,
   onToggleProjectFolder,
   onOpenFile,
   onCopyPath,
@@ -317,7 +323,9 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
 
   const resolveCreationTargetFolder = (): string => {
     const state = store.getState();
-    const target = state.focusedPath ?? state.activeFilePath;
+    const target =
+      state.focusedPath ??
+      (state.selectedPaths.size > 0 ? Array.from(state.selectedPaths)[0] : null);
     if (!target) return "";
     const node = state.vault.getNode(target);
     if (!node) return "";
@@ -765,14 +773,28 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         </button>
       </div>
 
-      {/* Vault Title / Accordion Header */}
+      {/* Vault Title / Accordion Header (also acts as Vault Root drop target & root selector) */}
       {vaultName &&
         (onToggleCollapsed ? (
           <button
             type="button"
             onClick={onToggleCollapsed}
+            onContextMenu={handleRootContextMenu}
+            onDragOver={(ev) => handleDragOverFolder(ev, "", false)}
+            onDrop={(ev) => handleDropOnFolder(ev, "")}
             aria-expanded={!collapsed}
-            className="flex h-7 w-full shrink-0 items-center justify-between px-2.5 text-[11px] font-semibold tracking-wide text-[var(--obs-text-muted,#b3b3b3)] hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))] hover:text-[var(--obs-text-normal,#dadada)]"
+            title="파일/폴더를 여기로 드래그해 최상위(루트)로 이동"
+            className="flex h-7 w-full shrink-0 items-center justify-between px-2.5 text-[11px] font-semibold tracking-wide text-[var(--obs-text-muted,#b3b3b3)] transition-colors hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))] hover:text-[var(--obs-text-normal,#dadada)]"
+            style={{
+              backgroundColor:
+                dropTargetFolder === ""
+                  ? "var(--obs-bg-selected,rgba(138,92,245,0.22))"
+                  : undefined,
+              boxShadow:
+                dropTargetFolder === ""
+                  ? "inset 0 0 0 1px var(--obs-accent,#8a5cf5)"
+                  : undefined,
+            }}
           >
             <span className="flex min-w-0 items-center gap-1.5 truncate">
               {collapsed ? (
@@ -789,7 +811,24 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
             )}
           </button>
         ) : (
-          <div className="flex h-7 shrink-0 items-center justify-between px-3 text-[11px] font-semibold tracking-wide text-[var(--obs-text-muted,#b3b3b3)]">
+          <div
+            onClick={() => store.getState().clearSelection()}
+            onContextMenu={handleRootContextMenu}
+            onDragOver={(ev) => handleDragOverFolder(ev, "", false)}
+            onDrop={(ev) => handleDropOnFolder(ev, "")}
+            title="클릭하여 최상위(루트) 선택 · 파일/폴더를 드래그해 최상위로 이동"
+            className="flex h-7 shrink-0 cursor-pointer items-center justify-between px-3 text-[11px] font-semibold tracking-wide text-[var(--obs-text-muted,#b3b3b3)] transition-colors hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))] hover:text-[var(--obs-text-normal,#dadada)]"
+            style={{
+              backgroundColor:
+                dropTargetFolder === ""
+                  ? "var(--obs-bg-selected,rgba(138,92,245,0.22))"
+                  : undefined,
+              boxShadow:
+                dropTargetFolder === ""
+                  ? "inset 0 0 0 1px var(--obs-accent,#8a5cf5)"
+                  : undefined,
+            }}
+          >
             <span className="truncate">{vaultName}</span>
             {selectedPaths.size > 1 && (
               <span className="rounded bg-[var(--obs-bg-selected,rgba(138,92,245,0.22))] px-1.5 py-0 text-[10px] text-[var(--obs-accent-hover,#a68af9)]">
@@ -834,7 +873,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         onClick={() => store.getState().clearSelection()}
         onDragOver={(ev) => handleDragOverFolder(ev, "", false)}
         onDrop={(ev) => handleDropOnFolder(ev, "")}
-        className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1 outline-none"
+        className="min-h-0 flex-1 overflow-y-auto px-1.5 pt-1 pb-12 outline-none"
         style={{
           boxShadow:
             dropTargetFolder === ""
@@ -855,8 +894,13 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               !isFolder && resolveFilePresentation
                 ? resolveFilePresentation(row.node, store.getState().vault)
                 : null;
+            const folderPres =
+              isFolder && resolveFolderPresentation
+                ? resolveFolderPresentation(row.path, store.getState().vault)
+                : null;
+            const pres = filePres ?? folderPres;
             const effectiveBadge =
-              filePres && filePres.badge !== undefined ? filePres.badge : display.extensionBadge;
+              pres && pres.badge !== undefined ? pres.badge : display.extensionBadge;
             const targetFolder = isExpandableFolder ? row.path : dirname(row.path);
             const isDropHighlight =
               isExpandableFolder && dropTargetFolder !== null && dropTargetFolder === row.path;
@@ -937,6 +981,9 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     {row.isProjectFolder && (
                       <FolderKanban className="mr-1.5 h-3.5 w-3.5 shrink-0 text-[#a68af9]" />
                     )}
+                    {folderPres?.icon && (
+                      <span className="mr-1.5 flex h-4 w-3.5 shrink-0 items-center justify-center">{folderPres.icon}</span>
+                    )}
                   </>
                 ) : row.isClipBundle ? (
                   <span className="mr-1.5 flex h-4 w-3.5 shrink-0 items-center justify-center text-emerald-400">
@@ -1001,8 +1048,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                             ? "ml-1.5 shrink-0 rounded-[3px] bg-[rgba(138,92,245,0.20)] px-1 py-0 text-[9px] font-semibold tracking-wider text-[#c4b5fd]"
                             : row.isClipBundle
                               ? "ml-1.5 shrink-0 rounded-[3px] bg-[rgba(16,185,129,0.18)] px-1 py-0 text-[9px] font-semibold tracking-wider text-emerald-300"
-                              : filePres?.badgeToneClass
-                                ? `ml-1.5 shrink-0 rounded-[3px] px-1 py-0 text-[9px] font-semibold tracking-wider ${filePres.badgeToneClass}`
+                              : pres?.badgeToneClass
+                                ? `ml-1.5 shrink-0 rounded-[3px] px-1 py-0 text-[9px] font-semibold tracking-wider ${pres.badgeToneClass}`
                                 : "ml-1.5 shrink-0 rounded-[3px] bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))] px-1 py-0 text-[9px] font-semibold tracking-wider text-[var(--obs-text-faint,#666666)]"
                         }
                       >
