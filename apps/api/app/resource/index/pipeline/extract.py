@@ -25,6 +25,16 @@ _IMAGE_HTML = re.compile(r"<(?:img|[A-Z]\w*Image\w*|Image)\b[^>]*>", re.S)
 _IMAGE_TAG_OPEN = re.compile(r"<(?:img|[A-Z]\w*Image\w*|Image)\b")
 
 
+_WEB_CHROME_ICON_RE = re.compile(
+    r"(?:/icon/|/icons/|ico_|_btn\.|btn_|logo|arrow|favicon|sprite|sns_|bullet|dot\.png|blank\.gif)",
+    re.I,
+)
+
+
+def _is_web_chrome_icon(target: str) -> bool:
+    return target.startswith(("http://", "https://")) and bool(_WEB_CHROME_ICON_RE.search(target))
+
+
 def _images_in(block: str) -> list[tuple[str, str]]:
     """덩어리 안의 모든 이미지 → (대체 텍스트, 대상)."""
     out: list[tuple[str, str]] = []
@@ -94,6 +104,8 @@ class Extraction:
     summary: str = ""
     #: 원문에서 강조된 용어 (인라인 코드 · 굵은 글씨 · 명령어 · 옵션) — 키워드 가중치에 쓴다
     terms: list[str] = field(default_factory=list)
+    #: 이 조각이 품은 L5 특수 역할 표식 (callout:KEYPOINT · warning:유의사항 · example · figure 등)
+    role_tags: list[str] = field(default_factory=list)
 
 
 def _line_no(segment: Segment, offset: int) -> int:
@@ -140,12 +152,44 @@ def extract(segment: Segment, *, asset_prefix: str) -> Extraction:
                 i = k + 1
                 break
 
+    def _match_block(role: str, abs_start: int, abs_end: int, target: str = "") -> Optional[object]:
+        for b in segment.blocks:
+            if b.role != role:
+                continue
+            if target and b.meta.get("target") == target:
+                return b
+            if b.line_start <= abs_end and b.line_end >= abs_start:
+                return b
+        return None
+
     def add_asset(kind: str, caption: str, summary: str, start: int, end: int, **extra) -> None:
         counters[kind] += 1
         letter = {"table": "T", "figure": "F", "code": "X"}[kind]
         asset_id = f"{letter}-{asset_prefix}-{counters[kind]}"
-        anchor = Anchor(segment.anchor.source, _line_no(segment, start), _line_no(segment, end), page=segment.anchor.page)
-        ex.assets.append(Asset(asset_id=asset_id, kind=kind, card_id="", caption=caption, summary=summary, anchor=anchor, **extra))
+        ls, le = _line_no(segment, start), _line_no(segment, end)
+        matched = _match_block(kind, ls, le, str(extra.get("target") or ""))
+        blk_page = getattr(matched, "page", None) or segment.anchor.page
+        blk_box = getattr(matched, "bbox", None)
+        blk_node = getattr(matched, "node_id", "") or segment.node_id
+        anchor = Anchor(
+            segment.anchor.source,
+            ls,
+            le,
+            page=blk_page,
+            bbox=tuple(blk_box) if isinstance(blk_box, list) and len(blk_box) >= 4 else None,
+            printed_page=getattr(matched, "printed_page", None) or segment.anchor.printed_page,
+        )
+        ex.assets.append(Asset(
+            asset_id=asset_id,
+            kind=kind,
+            card_id="",
+            caption=caption,
+            summary=summary,
+            anchor=anchor,
+            bbox=list(blk_box) if isinstance(blk_box, list) and len(blk_box) >= 4 else None,
+            node_id=blk_node,
+            **extra,
+        ))
 
     while i < len(lines):
         line = lines[i]
@@ -208,6 +252,8 @@ def extract(segment: Segment, *, asset_prefix: str) -> Extraction:
         images = list(_IMAGE_MD.finditer(line))
         for m in images:
             alt, target, title = m.group(1).strip(), m.group(2).strip(), (m.group(3) or "").strip()
+            if _is_web_chrome_icon(target):
+                continue
             caption = title or alt or _caption_near(lines, i, f"{heading} 그림")
             around = strip_md(" ".join(lines[k] for k in (i - 1, i + 1) if 0 <= k < len(lines)))[:200]
             add_asset("figure", caption[:160], around or caption, i, i, target=target, columns=[])
@@ -217,6 +263,8 @@ def extract(segment: Segment, *, asset_prefix: str) -> Extraction:
             while j < len(lines) - 1 and ">" not in "".join(lines[i:j + 1])[tag_open.start():] and j - i < 12:
                 j += 1
             for alt, target in _images_in("\n".join(lines[i:j + 1])):
+                if _is_web_chrome_icon(target):
+                    continue
                 caption = alt or _caption_near(lines, i, f"{heading} 그림")
                 add_asset("figure", caption[:160], caption, i, j, target=target)
                 images.append(tag_open)
@@ -250,15 +298,87 @@ def extract(segment: Segment, *, asset_prefix: str) -> Extraction:
     if para:
         paragraphs.append(" ".join(para))
 
+    # L5 특수 블록(callout · warning · example)을 원자 요소 + role_tags 로 승격
+    role_tags_set: list[str] = []
+    for blk in segment.blocks:
+        if blk.role in ("callout", "warning", "example"):
+            tag = f"{blk.role}:{blk.subrole}" if blk.subrole else blk.role
+            if tag not in role_tags_set:
+                role_tags_set.append(tag)
+            if blk.role in ("callout", "warning") and blk.text.strip():
+                el_kind = "주의" if blk.role == "warning" else ("핵심" if blk.subrole == "KEYPOINT" else "참고")
+                ex.elements.append(Element(
+                    name=f"[{blk.subrole or blk.role}] {blk.text.strip()[:72]}",
+                    detail=blk.text.strip()[:240],
+                    line=blk.line_start,
+                    origin="warning" if blk.role == "warning" else "callout",
+                    kind=el_kind,
+                    page=blk.page,
+                    bbox=blk.bbox,
+                ))
+        elif blk.role in ("table", "figure"):
+            if blk.role not in role_tags_set:
+                role_tags_set.append(blk.role)
+    ex.role_tags = role_tags_set
+
     ex.summary = _summary(paragraphs, ex.elements, heading)
+    # 산문/웹 본문만 있고 목록·표가 없는 조각도 핵심 문장을 원자 요소로 남겨 밀도를 보장한다
+    if len(ex.elements) < 2 and paragraphs:
+        for p in paragraphs[:3]:
+            cleaned_p = strip_md(p)
+            if len(cleaned_p) < 24:
+                continue
+            first_sent = re.split(r"(?<=[.!?。다])\s+", cleaned_p)[0].strip()
+            if len(first_sent) >= 16:
+                ex.elements.append(Element(
+                    name=first_sent[:80],
+                    detail=cleaned_p[:220],
+                    line=segment.anchor.line_start,
+                    origin="definition",
+                    kind="핵심",
+                ))
+                if len(ex.elements) >= 2:
+                    break
     # 명령어 · 옵션은 그 자체로 요소다 (질문이 `--sandbox 가 뭐야?` 처럼 들어온다)
     seen = {e.name.lower() for e in ex.elements}
     for term in ex.terms:
         if _CLI_TOKEN.fullmatch(term) and term.lower() not in seen and len(ex.elements) < 40:
             seen.add(term.lower())
-            ex.elements.append(Element(name=term, origin="code"))
+            ex.elements.append(Element(name=term, origin="code", kind="도구"))
     ex.elements = _dedupe(ex.elements)[:40]
+    _assign_element_metadata(ex.elements, segment)
     return ex
+
+
+_ORIGIN_TO_KIND = {
+    "table": "표",
+    "figure": "도표",
+    "code": "코드",
+    "definition": "개념",
+    "callout": "참고",
+    "warning": "주의",
+    "heading": "구조",
+    "list": "항목",
+    "llm": "개념",
+}
+
+
+def _assign_element_metadata(elements: list[Element], segment: Segment) -> None:
+    """각 요소에 E1..En id · kind · page · bbox 를 채운다."""
+    for idx, el in enumerate(elements, start=1):
+        if not el.element_id:
+            el.element_id = f"E{idx}"
+        if not el.kind:
+            el.kind = _ORIGIN_TO_KIND.get(el.origin, "개념")
+        if el.page is None:
+            el.page = segment.anchor.page
+        if el.bbox is None and el.line is not None:
+            for blk in segment.blocks:
+                if blk.bbox is not None and blk.line_start <= el.line <= blk.line_end:
+                    el.bbox = list(blk.bbox)
+                    if blk.page is not None:
+                        el.page = blk.page
+                    break
 
 
 def _summary(paragraphs: list[str], elements: list[Element], heading: str) -> str:

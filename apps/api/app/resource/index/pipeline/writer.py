@@ -53,12 +53,78 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def write_deck(deck_dir: Path, build: DeckBuild, manifest: dict[str, Any], quality: dict[str, Any]) -> None:
+def _crop_pdf_figures(staging: Path, build: DeckBuild) -> int:
+    """유의미한 PDF 그림 자산(`bbox` 있음)을 `figures/<assetId>.png` 로 크롭 저장한다."""
+    figs_by_doc: dict[int, list[Any]] = {}
+    card_by_id = {c.card_id: c for c in build.cards}
+    seg_by_id = {s.segment_id: s for s in build.segments}
+    for asset in build.assets:
+        if asset.kind != "figure" or asset.bbox is None or asset.anchor.page is None:
+            continue
+        card = card_by_id.get(asset.card_id)
+        seg = seg_by_id.get(card.segment_id) if card else None
+        if seg is None or seg.doc_no not in build.source_paths_by_doc:
+            continue
+        figs_by_doc.setdefault(seg.doc_no, []).append(asset)
+    if not figs_by_doc:
+        return 0
+
+    try:
+        import pymupdf
+    except Exception:
+        return 0
+
+    cropped = 0
+    fig_dir = staging / "figures"
+    for doc_no, assets in figs_by_doc.items():
+        pdf_path = Path(build.source_paths_by_doc[doc_no])
+        if not pdf_path.is_file() or pdf_path.suffix.lower() != ".pdf":
+            continue
+        try:
+            with pymupdf.open(pdf_path) as pdf:
+                for asset in assets[:160]:
+                    pno = int(asset.anchor.page or 1)
+                    if pno < 1 or pno > len(pdf):
+                        continue
+                    page = pdf[pno - 1]
+                    pw, ph = float(page.rect.width or 1.0), float(page.rect.height or 1.0)
+                    y0, x0, y1, x1 = asset.bbox
+                    clip = pymupdf.Rect(
+                        max(0.0, (x0 / 1000.0) * pw - 4),
+                        max(0.0, (y0 / 1000.0) * ph - 4),
+                        min(pw, (x1 / 1000.0) * pw + 4),
+                        min(ph, (y1 / 1000.0) * ph + 4),
+                    )
+                    if clip.width < 16 or clip.height < 16:
+                        continue
+                    fig_dir.mkdir(parents=True, exist_ok=True)
+                    rel = f"figures/{asset.asset_id}.png"
+                    pix = page.get_pixmap(clip=clip, dpi=144)
+                    pix.save(str(staging / rel))
+                    asset.crop_path = rel
+                    cropped += 1
+        except Exception:
+            continue
+    return cropped
+
+
+def write_deck(
+    deck_dir: Path,
+    build: DeckBuild,
+    manifest: dict[str, Any],
+    quality: dict[str, Any],
+    *,
+    tracer: Any = None,
+) -> None:
     """빌드 결과를 임시 폴더에 다 쓴 뒤 한 번에 바꿔 끼운다 (읽는 쪽이 반쯤 쓴 덱을 보지 않게)."""
     staging = deck_dir.with_name(deck_dir.name + ".building")
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True)
+
+    cropped_count = _crop_pdf_figures(staging, build)
+    if cropped_count and isinstance(manifest.get("stats"), dict):
+        manifest["stats"]["croppedFigures"] = cropped_count
 
     card_by_segment = {c.segment_id: c for c in build.cards}
     for seg in build.segments:
@@ -81,6 +147,13 @@ def write_deck(deck_dir: Path, build: DeckBuild, manifest: dict[str, Any], quali
     _dump(staging / "toc.json", [n.to_dict() for n in build.toc])
     _dump(staging / "routing.json", build.routing)
     _dump(staging / "quality.json", quality)
+    _dump(staging / "hierarchy.json", {
+        "schema": SCHEMA_VERSION,
+        "pageOffsets": build.page_offsets,
+        "nodes": [n.to_dict() for n in build.hierarchy],
+    })
+    _dump(staging / "blocks.json", [b.to_dict() for b in build.blocks])
+    _dump(staging / "synthesis.json", build.synthesis.to_dict())
     _dump(staging / "deck.json", {**manifest, "schema": SCHEMA_VERSION})
 
     cards_by_id = {c.card_id: c for c in build.cards}
@@ -89,6 +162,8 @@ def write_deck(deck_dir: Path, build: DeckBuild, manifest: dict[str, Any], quali
     for sec in build.sections:
         _write(staging / "sections" / f"{sec.section_id}.md", render_section(sec, cards_by_id))
     _write(staging / "index.md", render_root(manifest, build, quality))
+    if tracer is not None:
+        tracer.write(staging)
 
     backup = deck_dir.with_name(deck_dir.name + ".old")
     if backup.exists():
@@ -125,9 +200,13 @@ def render_card(card: Card, cards_by_id: dict[str, Card]) -> str:
         "",
     ]
     if card.elements:
-        lines += ["## elements", "| 요소 | 내용 | 줄 |", "|---|---|---|"]
-        for el in card.elements:
-            lines.append(f"| {_cell(el.name)} | {_cell(el.detail)} | {el.line or ''} |")
+        lines += ["## elements", "| id | kind | 요소 | 내용 | 위치 |", "|---|---|---|---|---|"]
+        for idx, el in enumerate(card.elements, start=1):
+            eid = el.element_id or f"E{idx}"
+            loc = f"p.{el.page}" if el.page else f"L{el.line or ''}"
+            if el.bbox:
+                loc += f" `@bbox({','.join(str(x) for x in el.bbox)})`"
+            lines.append(f"| {eid} | {_cell(el.kind or el.origin)} | {_cell(el.name)} | {_cell(el.detail)} | {loc} |")
         lines.append("")
     if card.asset_ids:
         lines += ["## 자산", ", ".join(card.asset_ids), ""]
@@ -135,9 +214,17 @@ def render_card(card: Card, cards_by_id: dict[str, Card]) -> str:
         lines += ["## 키워드", ", ".join([*card.keywords, *card.aliases]), ""]
     if card.questions:
         lines += ["## 이 카드로 답할 수 있는 질문", *[f"- {q}" for q in card.questions], ""]
-    if card.links_out:
+    if card.cross_links or card.links_out:
         lines += ["## 밖으로"]
+        seen_cross: set[str] = set()
+        for cl in card.cross_links:
+            other = cards_by_id.get(cl.target_card_id)
+            prefix = "⚠️ " if cl.relation == "scattered_conflict" else ""
+            lines.append(f"- {prefix}[{cl.relation}] [{cl.target_card_id}]({cl.target_card_id}.md) {other.title if other else ''} — {cl.note}")
+            seen_cross.add(cl.target_card_id)
         for cid in card.links_out:
+            if cid in seen_cross:
+                continue
             other = cards_by_id.get(cid)
             lines.append(f"- [{cid}]({cid}.md) {other.title if other else ''}")
         lines.append("")

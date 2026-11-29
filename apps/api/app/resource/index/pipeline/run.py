@@ -35,6 +35,7 @@ from .enrich import (
 from .ingest import ingest_sources
 from .quality import evaluate
 from .segment import segment_document
+from .trace import PipelineTracer
 from .writer import assign_archive_paths, write_deck
 
 logger = logging.getLogger(__name__)
@@ -110,6 +111,7 @@ class IndexOutcome:
     manifest: dict[str, Any]
     quality: dict[str, Any]
     usage: dict[str, Any]
+    trace: dict[str, Any] = field(default_factory=dict)
 
 
 def run_index(
@@ -124,6 +126,7 @@ def run_index(
     started = time.monotonic()
     cancel = cancel or threading.Event()
     report = progress or (lambda stage, pct, detail: None)
+    tracer = PipelineTracer(spec.deck_id, spec.title)
     usage: dict[str, Any] = {"llmCalls": 0, "cacheHits": 0, "inputTokens": 0, "outputTokens": 0, "totalTokens": 0,
                              "llmSeconds": 0.0, "failedBatches": 0}
 
@@ -132,16 +135,24 @@ def run_index(
             raise IndexCancelled()
 
     report("ingest", 0.02, {})
-    ingest = ingest_sources(spec.source_paths, spec.profile)
+    with tracer.span("ingest", details={"sources": len(spec.source_paths)}) as bag:
+        ingest = ingest_sources(spec.source_paths, spec.profile, tracer=tracer)
+        bag["metrics"] = dict(ingest.metrics)
     check()
     if not ingest.docs:
         raise ValueError("색인할 수 있는 문서가 없습니다: " + "; ".join(f"{s['path']} ({s['reason']})" for s in ingest.skipped[:5]))
     report("segment", 0.08, {"fileCount": len(ingest.docs)})
-    segmented: dict[int, tuple[list[Segment], list[str]]] = {}
-    for doc in ingest.docs:
-        segmented[doc.doc_no] = segment_document(doc, spec.profile)
-    assign_archive_paths(ingest.docs, segmented)
-    all_segments = [s for segs, _ in segmented.values() for s in segs]
+    with tracer.span("segment") as bag:
+        segmented: dict[int, tuple[list[Segment], list[str]]] = {}
+        for doc in ingest.docs:
+            segmented[doc.doc_no] = segment_document(doc, spec.profile)
+        assign_archive_paths(ingest.docs, segmented)
+        all_segments = [s for segs, _ in segmented.values() for s in segs]
+        bag["metrics"] = {
+            "segments": len(all_segments),
+            "segmentsWithNodeId": sum(1 for s in all_segments if s.node_id),
+            "segmentsWithBbox": sum(1 for s in all_segments if s.anchor.bbox is not None),
+        }
     files = FileProgress()
     for doc in ingest.docs:
         files.add(doc.doc_no, doc.rel_path, doc.title, len(segmented[doc.doc_no][0]))
@@ -151,7 +162,9 @@ def run_index(
 
     enrichments: dict[str, dict[str, Any]] = {}
     if spec.depth == "enriched" and enricher is not None:
-        enrichments = _enrich(spec, all_segments, enricher, cache, usage, report, cancel, files)
+        with tracer.span("enrich") as bag:
+            enrichments = _enrich(spec, all_segments, enricher, cache, usage, report, cancel, files)
+            bag["metrics"] = {"enriched": len(enrichments), "llmCalls": usage["llmCalls"], "cacheHits": usage["cacheHits"]}
     else:
         files.finish_all()
         report("segment", 0.1, {"files": files.snapshot()})
@@ -159,8 +172,18 @@ def run_index(
 
     files.finish_all()
     report("assemble", 0.9, {"segments": len(all_segments), "files": files.snapshot()})
-    build = build_deck(ingest.docs, segmented, spec.profile, enrichments)
-    quality = evaluate(build, ingest.docs, ingest, spec.profile)
+    with tracer.span("assemble") as bag:
+        build = build_deck(ingest.docs, segmented, spec.profile, enrichments)
+        bag["metrics"] = {
+            "sections": len(build.sections),
+            "cards": len(build.cards),
+            "assets": len(build.assets),
+            "hierarchyNodes": len(build.hierarchy),
+            "blocks": len(build.blocks),
+        }
+    with tracer.span("quality") as bag:
+        quality = evaluate(build, ingest.docs, ingest, spec.profile)
+        bag["metrics"] = {"passed": quality.get("passed", False), "gates": {k: g.get("pass") for k, g in (quality.get("gates") or {}).items()}}
     stats = {
         "files": len(ingest.docs),
         "skipped": len(ingest.skipped),
@@ -171,6 +194,8 @@ def run_index(
         "tables": sum(1 for a in build.assets if a.kind == "table"),
         "figures": sum(1 for a in build.assets if a.kind == "figure"),
         "codeBlocks": sum(1 for a in build.assets if a.kind == "code"),
+        "hierarchyNodes": len(build.hierarchy),
+        "blocks": len(build.blocks),
         "chars": sum(len(s.text) for s in build.segments),
     }
     manifest = {
@@ -184,15 +209,18 @@ def run_index(
         "model": getattr(enricher, "model", None) if spec.depth == "enriched" else None,
         "profile": spec.profile.to_dict(),
         "stats": stats,
-        "sources": [{"path": d.rel_path, "kind": d.kind, "sha": d.sha, "title": d.title} for d in ingest.docs],
+        "sources": [{"path": d.rel_path, "kind": d.kind, "sha": d.sha, "title": d.title,
+                     **({"pageOffset": d.page_offset} if d.page_offset is not None else {})} for d in ingest.docs],
         "builtAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "buildSeconds": round(time.monotonic() - started, 2),
         "usage": usage,
     }
     report("write", 0.96, stats)
-    write_deck(deck_dir, build, manifest, quality)
+    with tracer.span("write") as bag:
+        write_deck(deck_dir, build, manifest, quality, tracer=tracer)
+        bag["metrics"] = {"croppedFigures": stats.get("croppedFigures", 0)}
     report("done", 1.0, stats)
-    return IndexOutcome(manifest=manifest, quality=quality, usage=usage)
+    return IndexOutcome(manifest=manifest, quality=quality, usage=usage, trace=tracer.summary())
 
 
 def _enrich(

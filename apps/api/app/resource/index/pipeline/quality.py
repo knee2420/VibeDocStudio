@@ -54,13 +54,27 @@ def evaluate(build: DeckBuild, docs: list[SourceDoc], ingest: IngestReport, prof
     tables_ok = sum(1 for a in tables if a.columns and a.caption) / max(len(tables), 1)
     figures_ok = sum(1 for a in figures if a.caption and a.caption != a.target) / max(len(figures), 1)
 
+    # 7) 표준 계층 AST · 공간 bbox 계측
+    pdf_docs = [d for d in docs if d.kind == "pdf"]
+    orphan_blocks = sum(int((d.raw_meta.get("stage4") or {}).get("orphanBlocks", 0)) for d in docs)
+    declared_counts = [int((d.raw_meta.get("stage1") or {}).get("declaredCount", 0)) for d in pdf_docs]
+    declared_matched = [int((d.raw_meta.get("stage1") or {}).get("declaredMatched", 0)) for d in pdf_docs]
+    declared_cov = (sum(declared_matched) / sum(declared_counts)) if sum(declared_counts) > 0 else None
+    pdf_cards = [c for c in cards if c.anchor.page is not None]
+    bbox_cards_ratio = sum(1 for c in pdf_cards if c.anchor.bbox is not None) / max(len(pdf_cards), 1) if pdf_cards else None
+
     gates = {
         "coverage": _gate(coverage, 0.97),
         "segmentSize": _gate(in_bounds, 0.95),
         "anchors": _gate(bad_anchor, 0, higher_is_better=False, fmt="{:.0f}"),
         "brokenLinks": _gate(broken, 0, higher_is_better=False, fmt="{:.0f}"),
         "elementDensity": _gate(elements / n_cards, 1.5),
+        "orphanBlocks": _gate(orphan_blocks, 0, higher_is_better=False, fmt="{:.0f}"),
     }
+    if declared_cov is not None:
+        gates["hierarchyCoverage"] = _gate(declared_cov, 0.85)
+    if bbox_cards_ratio is not None:
+        gates["spatialBbox"] = _gate(bbox_cards_ratio, 0.85)
     if tables:
         gates["tableLabels"] = _gate(tables_ok, 0.9)
     if figures:
@@ -84,6 +98,12 @@ def evaluate(build: DeckBuild, docs: list[SourceDoc], ingest: IngestReport, prof
             "tables": len(tables),
             "figures": len(figures),
             "codeBlocks": sum(1 for a in build.assets if a.kind == "code"),
+            "hierarchyNodes": len(build.hierarchy),
+            "blocks": len(build.blocks),
+            "orphanBlocks": orphan_blocks,
+            **({"hierarchyCoverage": round(declared_cov, 3)} if declared_cov is not None else {}),
+            **({"spatialBboxRatio": round(bbox_cards_ratio, 3)} if bbox_cards_ratio is not None else {}),
+            "crossCuttingAxes": len(build.synthesis.cross_cutting_axes),
             "segmentChars": {"min": min(sizes) if sizes else 0, "max": max(sizes) if sizes else 0,
                              "mean": round(sum(sizes) / max(len(sizes), 1))},
         },
