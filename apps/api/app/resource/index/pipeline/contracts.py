@@ -440,6 +440,7 @@ class CrossLink:
     relation: CrossLinkRelation = "reference"
     note: str = ""
     target_element: str = ""
+    target_page: Optional[int] = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -449,6 +450,8 @@ class CrossLink:
         }
         if self.target_element:
             out["targetElement"] = self.target_element
+        if self.target_page is not None:
+            out["targetPage"] = self.target_page
         return out
 
     @classmethod
@@ -458,6 +461,7 @@ class CrossLink:
             relation=data.get("relation") or "reference",
             note=str(data.get("note") or ""),
             target_element=str(data.get("targetElement") or ""),
+            target_page=data.get("targetPage"),
         )
 
 

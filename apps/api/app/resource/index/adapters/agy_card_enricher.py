@@ -28,3 +28,22 @@ class AgyCardEnricher:
             return None, meta
         data = result.response if isinstance(result.response, (dict, list)) else parse_json_text(result.text)
         return data, meta
+
+    def describe_figure(self, image_path: Path, caption: str, context: str) -> tuple[str | None, dict[str, Any]]:
+        """크롭된 그림 PNG 에 대해 2~3문장 시각 요약을 생성한다 (멀티모달 지원 모델용)."""
+        prompt = (
+            "아래 그림 파일의 핵심 구조(표 열/행, 수식, 흐름, 수치, 캡션과의 관계)를 한국어 2~3문장으로 요약하라.\n"
+            f"이미지 경로: {image_path}\n"
+            f"캡션: {caption}\n"
+            f"주변 문맥: {context}\n"
+            "JSON 객체 {\"visualSummary\": \"...\"} 만 출력하라."
+        )
+        schema = {
+            "type": "object",
+            "required": ["visualSummary"],
+            "properties": {"visualSummary": {"type": "string"}},
+        }
+        data, meta = self.run(prompt, schema)
+        if isinstance(data, dict) and isinstance(data.get("visualSummary"), str):
+            return data["visualSummary"].strip(), meta
+        return None, meta

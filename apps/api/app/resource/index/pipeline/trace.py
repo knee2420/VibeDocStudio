@@ -49,7 +49,7 @@ class PipelineTracer:
     def __init__(self, deck_id: str, title: str = "") -> None:
         self.deck_id = deck_id
         self.title = title
-        self._started = time.monotonic()
+        self._started = time.perf_counter()
         self._lock = threading.Lock()
         self._events: list[TraceEvent] = []
         self._stage_metrics: dict[str, dict[str, Any]] = {}
@@ -83,7 +83,7 @@ class PipelineTracer:
             self._events.append(ev)
             if metrics:
                 self._stage_metrics.setdefault(stage, {}).update(metrics)
-            if ms:
+            if event in ("end", "error") or ms > 0:
                 self._stage_ms[stage] = round(self._stage_ms.get(stage, 0.0) + ms, 2)
             if warnings:
                 self._warnings.extend(warnings)
@@ -92,16 +92,16 @@ class PipelineTracer:
     def span(self, stage: str, *, details: dict[str, Any] | None = None) -> Iterator[dict[str, Any]]:
         """단계 실행 시간을 자동 측정한다. yield 된 bag 에 metrics / warnings 를 채우면 종료 시 기록."""
         bag: dict[str, Any] = {"metrics": {}, "details": dict(details or {}), "warnings": []}
-        t0 = time.monotonic()
+        t0 = time.perf_counter()
         self.record(stage, "start", details=details)
         try:
             yield bag
         except Exception as exc:
-            ms = (time.monotonic() - t0) * 1000.0
+            ms = (time.perf_counter() - t0) * 1000.0
             self.record(stage, "error", ms=ms, details={**bag["details"], "error": str(exc)[:400]}, warnings=bag["warnings"])
             raise
         else:
-            ms = (time.monotonic() - t0) * 1000.0
+            ms = (time.perf_counter() - t0) * 1000.0
             self.record(stage, "end", ms=ms, metrics=bag["metrics"], details=bag["details"], warnings=bag["warnings"])
 
     def events(self) -> list[dict[str, Any]]:
@@ -113,7 +113,7 @@ class PipelineTracer:
             return {
                 "deckId": self.deck_id,
                 "title": self.title,
-                "totalMs": round((time.monotonic() - self._started) * 1000.0, 2),
+                "totalMs": round((time.perf_counter() - self._started) * 1000.0, 2),
                 "stageMs": dict(self._stage_ms),
                 "stages": {k: dict(v) for k, v in self._stage_metrics.items()},
                 "warnings": list(self._warnings),

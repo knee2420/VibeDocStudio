@@ -35,6 +35,7 @@ from .enrich import (
 from .ingest import ingest_sources
 from .quality import evaluate
 from .segment import segment_document
+from .synthesize import synthesize_deck
 from .trace import PipelineTracer
 from .writer import assign_archive_paths, write_deck
 
@@ -181,6 +182,23 @@ def run_index(
             "hierarchyNodes": len(build.hierarchy),
             "blocks": len(build.blocks),
         }
+    report("synthesize", 0.93, {"sections": len(build.sections), "cards": len(build.cards)})
+    with tracer.span("synthesize") as bag:
+        syn = synthesize_deck(
+            build,
+            ingest.docs,
+            enricher=enricher if spec.depth == "enriched" else None,
+            cache=cache,
+            language=spec.language,
+            tracer=tracer,
+            usage=usage,
+        )
+        bag["metrics"] = {
+            "crossCuttingAxes": len(syn.cross_cutting_axes),
+            "defectsAndConflicts": len(syn.defects_and_conflicts),
+            "routingGuide": len(syn.routing_guide),
+            "crossLinks": sum(len(c.cross_links) for c in build.cards),
+        }
     with tracer.span("quality") as bag:
         quality = evaluate(build, ingest.docs, ingest, spec.profile)
         bag["metrics"] = {"passed": quality.get("passed", False), "gates": {k: g.get("pass") for k, g in (quality.get("gates") or {}).items()}}
@@ -196,6 +214,8 @@ def run_index(
         "codeBlocks": sum(1 for a in build.assets if a.kind == "code"),
         "hierarchyNodes": len(build.hierarchy),
         "blocks": len(build.blocks),
+        "crossCuttingAxes": len(build.synthesis.cross_cutting_axes),
+        "crossLinks": sum(len(c.cross_links) for c in build.cards),
         "chars": sum(len(s.text) for s in build.segments),
     }
     manifest = {
@@ -217,8 +237,20 @@ def run_index(
     }
     report("write", 0.96, stats)
     with tracer.span("write") as bag:
-        write_deck(deck_dir, build, manifest, quality, tracer=tracer)
-        bag["metrics"] = {"croppedFigures": stats.get("croppedFigures", 0)}
+        write_deck(
+            deck_dir,
+            build,
+            manifest,
+            quality,
+            tracer=tracer,
+            enricher=enricher if spec.depth == "enriched" else None,
+            cache=cache,
+            language=spec.language,
+        )
+        bag["metrics"] = {
+            "croppedFigures": stats.get("croppedFigures", 0),
+            "visionSummarizedFigures": stats.get("visionSummarizedFigures", 0),
+        }
     report("done", 1.0, stats)
     return IndexOutcome(manifest=manifest, quality=quality, usage=usage, trace=tracer.summary())
 
