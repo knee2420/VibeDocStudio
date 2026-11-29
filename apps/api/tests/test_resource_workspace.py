@@ -758,3 +758,37 @@ def test_ws_read_pdf_flags_page_by_page_walking(tmp_path: Path) -> None:
     assert "차례로 넘기며" in flagged and "knowledge.grep" in flagged and "page 8 body" in flagged
     # 다른 곳으로 건너뛰면 다시 센다
     assert "차례로 넘기며" not in read(1)
+
+
+def test_ws_read_pdf_rejects_out_of_range_and_flags_same_page_repeat(tmp_path: Path) -> None:
+    """1쪽 PDF 에 page=2..N 호출 시 1쪽으로 클램핑하지 않고 명시적 범위 초과 오류를 반환한다."""
+    import pymupdf
+
+    pdf_dir = tmp_path / "one_pager"
+    pdf_dir.mkdir()
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 100), "Single page regulation document.", fontsize=11)
+    doc.save(str(pdf_dir / "single.pdf"))
+    doc.close()
+
+    ix = WorkspaceIndex.build([MountItem(str(pdf_dir), "rm_one", "one_pager", kind="dir")])
+    trail: dict = {}
+
+    first = WorkspaceTools(ix, pdf_trail=trail).call("ws_read_pdf", {"path": "single.pdf", "page": 1})
+    assert "Single page regulation document." in first
+    assert "[문서 끝: p.1/1" in first
+
+    # 같은 1쪽 반복 호출 시 반복 경고 출력
+    dup = WorkspaceTools(ix, pdf_trail=trail).call("ws_read_pdf", {"path": "single.pdf", "page": 1})
+    assert "반복 호출" in dup
+
+    # 2쪽 이상 / 0쪽 이하 / 범위 밖 pages 문자열은 명시적 오류 반환 (절대 1쪽 본문으로 클램핑 금지)
+    oob = WorkspaceTools(ix, pdf_trail=trail).call("ws_read_pdf", {"path": "single.pdf", "page": 2})
+    assert "범위(1~1쪽)를 벗어났습니다" in oob
+    assert "Single page regulation document." not in oob
+
+    oob_zero = WorkspaceTools(ix, pdf_trail=trail).call("ws_read_pdf", {"path": "single.pdf", "page": 0})
+    assert "범위(1~1쪽)를 벗어났습니다" in oob_zero
+
+    oob_range = WorkspaceTools(ix, pdf_trail=trail).call("ws_read_pdf", {"path": "single.pdf", "pages": "2-5"})
+    assert "유효한 페이지가 없습니다" in oob_range

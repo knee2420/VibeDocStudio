@@ -359,11 +359,22 @@ class WorkspaceTools:
             cov.unread = [r for r in cov.unread if keep(r)]
         return f"루트: {_root_line(self.index)}\n" + cov.render()
 
-    def _page_walk(self, rel: str, pages: list[int]) -> str:
-        """쪽을 차례로 넘기며 읽고 있으면 알림 한 줄 (읽기는 막지 않는다)."""
+    def _page_walk(self, rel: str, pages: list[int], total: int = 0) -> str:
+        """쪽을 차례로 넘기거나 같은 쪽을 반복 호출하고 있으면 알림 한 줄을 붙인다."""
         trail = self._pdf_trail.setdefault(rel, [])
         trail.extend(pages)
         del trail[:-40]
+        if len(trail) >= 2 and trail[-1] == trail[-2]:
+            same_run = 1
+            for prev in reversed(trail[:-1]):
+                if prev != trail[-1]:
+                    break
+                same_run += 1
+            total_note = f" (총 {total}쪽)" if total else ""
+            return (
+                f"⚠ 이미 방금 읽은 같은 페이지(p.{trail[-1]}){total_note}를 {same_run}회 연속 반복 호출하고 있다. "
+                "같은 페이지를 다시 읽지 말고 이미 확보한 본문으로 작업을 진행하라."
+            )
         run = 1
         for a, b in zip(reversed(trail[:-1]), reversed(trail[1:])):
             if abs(b - a) > 2 or a == b:
@@ -493,18 +504,26 @@ class WorkspaceTools:
                     return f"{entry.rel} (총 {total}쪽): '{query}' 일치 구간 없음"
                 return "\n".join([f"{entry.rel} (총 {total}쪽) · '{query}' 검색 결과 {len(hits)}페이지:"] + hits)
 
-            # 2) 특정 페이지 / 범위 읽기 모드
+            # 2) 특정 페이지 / 범위 읽기 모드 (범위 초과는 1쪽 클램핑 대신 명시적 오류로 루프 차단)
             target_pages: list[int] = []
             if page is not None:
-                p_num = max(1, min(total, int(page)))
-                target_pages.append(p_num)
+                req_page = int(page)
+                if req_page < 1 or req_page > total:
+                    return (
+                        f"오류: 요청한 페이지(p.{req_page})가 문서 범위(1~{total}쪽)를 벗어났습니다. "
+                        f"`{entry.rel}` 은(는) 총 {total}쪽이 전부이므로 더 이상 다음 페이지를 호출하지 마세요."
+                    )
+                target_pages.append(req_page)
             elif pages and pages.strip():
                 for part in pages.split(","):
                     part = part.strip()
                     if "-" in part:
                         a_s, _, b_s = part.partition("-")
                         try:
-                            a, b = max(1, int(a_s)), min(total, int(b_s))
+                            a_raw, b_raw = int(a_s), int(b_s)
+                            if a_raw > total or b_raw < 1 or a_raw > b_raw:
+                                continue
+                            a, b = max(1, a_raw), min(total, b_raw)
                             target_pages.extend(range(a, b + 1))
                         except ValueError:
                             continue
@@ -516,10 +535,15 @@ class WorkspaceTools:
                         except ValueError:
                             continue
                 target_pages = sorted(dict.fromkeys(target_pages))[:10]
+                if not target_pages:
+                    return (
+                        f"오류: 요청한 페이지 범위('{pages}')에 유효한 페이지가 없습니다. "
+                        f"`{entry.rel}` 은(는) 총 {total}쪽(1~{total})입니다."
+                    )
 
             if target_pages:
                 out = [f"{entry.rel} (총 {total}쪽 · 절대경로: {entry.abs_path})"]
-                walk = self._page_walk(entry.rel, target_pages)
+                walk = self._page_walk(entry.rel, target_pages, total=total)
                 if walk:
                     out.append(walk)
                 for p_num in target_pages:
@@ -529,6 +553,8 @@ class WorkspaceTools:
                     else:
                         raw_text = (pg.get_text("text") or "").strip()
                         out.append(f"\n=== p.{p_num} / {total} ===\n{raw_text or '(추출된 텍스트 없음 — 스캔본일 수 있음)'}")
+                if total in target_pages:
+                    out.append(f"\n[문서 끝: p.{total}/{total} — 더 이상 다음 페이지 없음]")
                 return "\n".join(out)
 
             # 3) 개요/목차 모드 (60p+ 대응)
