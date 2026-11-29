@@ -95,8 +95,8 @@ export interface V2AiWorkspaceDeps {
   readonly revealResource?: (rawTag: string, sourcePath?: string) => boolean;
   /** PDF/이미지 자료 화면 위에 AI 근거·주의·질문 마킹을 직접 표시한다. */
   readonly markResource?: (cmd: ResourceMarkCommand) => ResourceMarkResult;
-  /** PDF/이미지 자료 화면 위의 AI 마킹을 정리한다. */
-  readonly clearResourceMarks?: (path?: string) => { readonly ok: boolean; readonly targetPath: string | null };
+  /** PDF/이미지 자료 화면 위의 AI 마킹(또는 특정 읽기 렌즈)을 정리한다. */
+  readonly clearResourceMarks?: (path?: string, markSetId?: string) => { readonly ok: boolean; readonly targetPath: string | null };
   /** 현재 열려 있는 PDF/이미지 뷰어 상태 및 화면 마킹 목록 조회 */
   readonly getActiveResourceViewer?: () => ActiveResourceViewerState | null;
   /** 에셋(assetId)의 AI 느낌 보기(Staged Preview)를 실행한다. */

@@ -22,7 +22,9 @@ import {
   getResourceMarksSnapshot,
   openResourceTagInPair,
   reportResourceViewerState,
+  setActiveResourceMarkSet,
   setResourceMarks,
+  stepResourceMarkFocus,
   subscribeResourceHighlight,
   type ResourceHighlightRequest,
 } from "../model/resourceHighlightBus";
@@ -328,6 +330,48 @@ describe("v2 통합 리소스(<<resource:...>>) 파서 · 페어 하이라이트
       rt.dispose();
       clearResourceMarks(pdfPath);
       clearResourceViewerState(pdfPath);
+    }
+  });
+
+  it("supports named Reading Lenses (replace_set isolation, lens filter & Prev/Next stepping)", () => {
+    const pdfPath = "docs/guide-486p.pdf";
+    try {
+      clearResourceMarks(pdfPath);
+      addUserResourceMark(pdfPath, { page: 34, bbox: [280, 120, 400, 290], label: "내 질문" });
+
+      setResourceMarks(
+        pdfPath,
+        [
+          { author: "ai", page: 25, bbox: [90, 90, 200, 880], label: "Ch.2 SFR 표지", tone: "highlight", group: "Ch.2 SFR" },
+          { author: "ai", page: 34, bbox: [306, 140, 397, 282], label: "KEYPOINT 보정계수", tone: "evidence", group: "Ch.2 SFR" },
+        ],
+        { mode: "replace_set", markSetId: "lens:ax-portal", title: "부산대 AX 포털 필독", focusIndex: 1 }
+      );
+      setResourceMarks(
+        pdfPath,
+        [{ author: "ai", page: 103, bbox: [90, 90, 200, 880], label: "Ch.8 SER 보안", tone: "warning", group: "Ch.8 SER" }],
+        { mode: "replace_set", markSetId: "lens:security-only", title: "보안 점검 렌즈", focusIndex: 1 }
+      );
+
+      const snap = getResourceMarksSnapshot(pdfPath);
+      assert.equal(snap.marks.length, 4);
+      assert.equal(snap.markSets?.length, 2);
+
+      // 렌즈 전환 후 Prev/Next 스텝 이동이 해당 렌즈 내부에서만 순환하는지 확인
+      setActiveResourceMarkSet(pdfPath, "lens:ax-portal");
+      const firstStep = stepResourceMarkFocus(pdfPath, 1);
+      assert.equal(firstStep?.page, 34);
+      const wrapStep = stepResourceMarkFocus(pdfPath, 1);
+      assert.equal(wrapStep?.page, 25);
+
+      // 특정 렌즈만 삭제 시 사용자 마크와 다른 렌즈는 보존된다
+      clearResourceMarks(pdfPath, undefined, "lens:ax-portal");
+      const afterDel = getResourceMarksSnapshot(pdfPath);
+      assert.equal(afterDel.marks.length, 2);
+      assert.ok(afterDel.marks.some((m) => m.author === "user"));
+      assert.ok(afterDel.marks.some((m) => m.markSetId === "lens:security-only"));
+    } finally {
+      clearResourceMarks(pdfPath);
     }
   });
 });

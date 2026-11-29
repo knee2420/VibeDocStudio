@@ -26,9 +26,12 @@ import {
   clearResourceMarks,
   clearResourceViewerState,
   focusResourceMark,
+  hydrateVaultResourceMarks,
   reportResourceViewerState,
   requestAttachResourceMarkToAi,
   removeResourceMark,
+  setActiveResourceMarkSet,
+  stepResourceMarkFocus,
   subscribeResourceHighlight,
   subscribeResourceMarks,
   type ResourceAnnotationMark,
@@ -147,54 +150,121 @@ const LiveMarksStrip: React.FC<{
   readonly onAttach: (mark: ResourceAnnotationMark) => void;
   readonly onClearAi: () => void;
   readonly onClearAll: () => void;
-}> = ({ snapshot, onFocus, onAttach, onClearAi, onClearAll }) => {
+}> = ({ path, snapshot, onFocus, onAttach, onClearAi, onClearAll }) => {
   if (snapshot.marks.length === 0) return null;
+  const markSets = snapshot.markSets ?? [];
+  const activeSetId = snapshot.activeMarkSetId ?? null;
+  const visibleMarks = activeSetId
+    ? snapshot.marks.filter((m) => m.markSetId === activeSetId)
+    : snapshot.marks;
   const aiCount = snapshot.marks.filter((m) => m.author === "ai").length;
+  const focusedIdx = visibleMarks.findIndex((m) => m.id === snapshot.focusedMarkId);
   return (
     <div
       data-testid="resource-live-marks-bar"
-      className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-[#1c1e24] px-2.5 py-1.5 text-[11px]"
+      className="flex shrink-0 flex-col gap-1 border-b border-white/10 bg-[#1c1e24] px-2.5 py-1.5 text-[11px]"
     >
-      <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
-        {snapshot.marks.map((mark) => {
-          const active = mark.id === snapshot.focusedMarkId;
-          return (
-            <button
-              key={mark.id}
-              type="button"
-              onClick={() => onFocus(mark.id)}
-              onDoubleClick={() => onAttach(mark)}
-              title={`${mark.note || mark.quoteText || mark.label} (클릭: 이동 · 더블클릭: AI 첨부)`}
-              className={`flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] transition-all ${
-                PILL_TONE[mark.tone]
-              } ${active ? "ring-1 ring-white/75" : ""}`}
-            >
-              <span className="font-code font-semibold">{formatMarkNum(mark)}</span>
-              {mark.page ? <span className="font-code opacity-80">p.{mark.page}</span> : null}
-              <span className="max-w-[140px] truncate">{mark.label}</span>
-            </button>
-          );
-        })}
-      </div>
-      <div className="flex shrink-0 items-center gap-1 text-[10.5px]">
-        {aiCount > 0 && (
+      {markSets.length > 0 && (
+        <div className="flex items-center gap-1 overflow-x-auto pb-0.5 text-[10px]" data-testid="resource-lens-bar">
+          <span className="shrink-0 font-semibold text-violet-300">렌즈:</span>
           <button
             type="button"
-            onClick={onClearAi}
-            className="rounded px-1.5 py-0.5 text-slate-400 hover:bg-white/10 hover:text-slate-100"
-            title="AI 마킹만 지우기"
+            onClick={() => setActiveResourceMarkSet(path, null)}
+            className={`shrink-0 rounded border px-1.5 py-0.5 ${
+              activeSetId === null
+                ? "border-violet-400/60 bg-violet-500/20 text-violet-100"
+                : "border-white/10 text-slate-400 hover:text-slate-200"
+            }`}
           >
-            AI 지우기
+            전체 ({snapshot.marks.length})
           </button>
-        )}
-        <button
-          type="button"
-          onClick={onClearAll}
-          className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-rose-300"
-          title="모든 마킹 지우기"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+          {markSets.map((ms) => (
+            <button
+              key={ms.id}
+              type="button"
+              onClick={() => setActiveResourceMarkSet(path, ms.id)}
+              className={`shrink-0 rounded border px-1.5 py-0.5 ${
+                activeSetId === ms.id
+                  ? "border-violet-400/60 bg-violet-500/25 text-violet-100"
+                  : "border-white/10 text-slate-400 hover:text-slate-200"
+              }`}
+              title={`읽기 렌즈: ${ms.title} (${ms.count}건)`}
+            >
+              {ms.title} ({ms.count})
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              const hit = stepResourceMarkFocus(path, -1);
+              if (hit) onFocus(hit.id);
+            }}
+            className="rounded border border-white/10 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-white/10"
+            title="이전 마크로 이동"
+          >
+            ‹
+          </button>
+          <span className="px-1 font-code text-[10px] text-slate-400">
+            {focusedIdx >= 0 ? focusedIdx + 1 : 0}/{visibleMarks.length}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const hit = stepResourceMarkFocus(path, 1);
+              if (hit) onFocus(hit.id);
+            }}
+            className="rounded border border-white/10 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-white/10"
+            title="다음 마크로 이동"
+          >
+            ›
+          </button>
+        </div>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+          {visibleMarks.map((mark) => {
+            const active = mark.id === snapshot.focusedMarkId;
+            return (
+              <button
+                key={mark.id}
+                type="button"
+                onClick={() => onFocus(mark.id)}
+                onDoubleClick={() => onAttach(mark)}
+                title={`${mark.group ? `[${mark.group}] ` : ""}${mark.note || mark.quoteText || mark.label} (클릭: 이동 · 더블클릭: AI 첨부)`}
+                className={`flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] transition-all ${
+                  PILL_TONE[mark.tone]
+                } ${active ? "ring-1 ring-white/75" : ""}`}
+              >
+                <span className="font-code font-semibold">{formatMarkNum(mark)}</span>
+                {mark.page ? <span className="font-code opacity-80">p.{mark.page}</span> : null}
+                {mark.group ? <span className="rounded bg-black/25 px-1 text-[9.5px] opacity-85">{mark.group}</span> : null}
+                <span className="max-w-[140px] truncate">{mark.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="flex shrink-0 items-center gap-1 text-[10.5px]">
+          {aiCount > 0 && (
+            <button
+              type="button"
+              onClick={onClearAi}
+              className="rounded px-1.5 py-0.5 text-slate-400 hover:bg-white/10 hover:text-slate-100"
+              title="AI 마킹만 지우기"
+            >
+              AI 지우기
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClearAll}
+            className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-rose-300"
+            title="모든 마킹 지우기"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -561,11 +631,19 @@ export const PdfTabViewer: React.FC<MediaTabViewerProps> = ({ vault, path, repor
   const sizeLabel = node?.kind === "file" ? formatBytes(node.size) : "";
 
   useEffect(() => subscribeResourceHighlight(path, (req) => setHighlight(req)), [path]);
-  useEffect(() => subscribeResourceMarks(path, (snap) => setMarksSnap(snap)), [path]);
+  useEffect(() => {
+    const unsub = subscribeResourceMarks(path, (snap) => setMarksSnap(snap));
+    void hydrateVaultResourceMarks(path);
+    return unsub;
+  }, [path]);
   useEffect(() => {
     reportResourceViewerState({ path, kind: "pdf", activePage: 1 });
     return () => clearResourceViewerState(path);
   }, [path]);
+
+  const visiblePdfMarks = marksSnap.activeMarkSetId
+    ? marksSnap.marks.filter((m) => m.markSetId === marksSnap.activeMarkSetId)
+    : marksSnap.marks;
 
   const handleActivePageChange = useCallback(
     (page: number, totalPages: number) => {
@@ -712,7 +790,7 @@ export const PdfTabViewer: React.FC<MediaTabViewerProps> = ({ vault, path, repor
                   }
                 : null
             }
-            marks={marksSnap.marks}
+            marks={visiblePdfMarks}
             focusedMarkId={marksSnap.focusedMarkId}
             onActivePageChange={handleActivePageChange}
             onUserMarkCreate={handleUserMarkCreate}

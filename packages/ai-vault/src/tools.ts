@@ -125,12 +125,16 @@ export interface ResourceMarkInput {
   readonly label: string;
   readonly note?: string;
   readonly tone?: ResourceMarkTone;
+  readonly group?: string;
+  readonly cardId?: string;
 }
 
 export interface ResourceMarkCommand {
   readonly path?: string;
   readonly marks: readonly ResourceMarkInput[];
-  readonly mode?: "replace" | "append";
+  readonly markSetId?: string;
+  readonly title?: string;
+  readonly mode?: "replace" | "append" | "replace_set";
   readonly focusIndex?: number;
   readonly sourcePath?: string;
 }
@@ -157,7 +161,7 @@ export interface V2ToolHost {
   /** PDF/이미지 자료 화면 위에 AI 근거·주의·질문 마킹 오버레이 표시 (resource.mark) */
   markResource?(cmd: ResourceMarkCommand): ResourceMarkResult;
   /** PDF/이미지 자료 화면 위의 AI 마킹 오버레이 제거 (resource.clear_marks) */
-  clearResourceMarks?(path?: string): { readonly ok: boolean; readonly targetPath: string | null };
+  clearResourceMarks?(path?: string, markSetId?: string): { readonly ok: boolean; readonly targetPath: string | null };
   /** 에셋(assetId)의 AI 느낌 보기(Staged Preview) 를 현재 열린 문서/아웃라인에 실행 (assets.stagePreview) */
   stageAssetPreview?(assetId: string): boolean;
   /** 좌측 패널 (layout.openPanel) */
@@ -1365,15 +1369,19 @@ export function createV2Tools(env: V2AiEnv, host: V2ToolHost): WorkspaceTool<any
           label?: string;
           note?: string;
           tone?: ResourceMarkTone;
+          group?: string;
+          cardId?: string;
         }>;
-        mode?: "replace" | "append";
+        markSetId?: string;
+        title?: string;
+        mode?: "replace" | "append" | "replace_set";
         focusIndex?: number;
       }) => {
         const rawMarks = Array.isArray(args?.marks) ? args.marks : [];
         if (rawMarks.length === 0) {
           throw new Error("marks 배열에 최소 1개 이상의 마크가 필요합니다.");
         }
-        const normalized: ResourceMarkInput[] = rawMarks.slice(0, 12).map((m, idx) => {
+        const normalized: ResourceMarkInput[] = rawMarks.slice(0, 48).map((m, idx) => {
           const rawBox = Array.isArray(m.bbox) && m.bbox.length === 4 ? m.bbox.map((v) => Number(v)) : null;
           const validBox =
             rawBox && rawBox.every((v) => Number.isFinite(v))
@@ -1394,15 +1402,22 @@ export function createV2Tools(env: V2AiEnv, host: V2ToolHost): WorkspaceTool<any
             label: typeof m.label === "string" && m.label.trim() ? m.label.trim() : `근거 ${idx + 1}`,
             note: typeof m.note === "string" && m.note.trim() ? m.note.trim() : undefined,
             tone,
+            group: typeof m.group === "string" && m.group.trim() ? m.group.trim() : undefined,
+            cardId: typeof m.cardId === "string" && m.cardId.trim() ? m.cardId.trim() : undefined,
           };
         });
         if (!host.markResource) {
           throw new Error("현재 화면 호스트가 자료 마킹을 지원하지 않습니다.");
         }
+        const markSetId = typeof args?.markSetId === "string" && args.markSetId.trim() ? args.markSetId.trim() : undefined;
+        const mode =
+          args?.mode === "append" ? "append" : args?.mode === "replace_set" ? "replace_set" : markSetId ? "replace_set" : "replace";
         const res = host.markResource({
           path: typeof args?.path === "string" && args.path.trim() ? args.path.trim() : undefined,
           marks: normalized,
-          mode: args?.mode === "append" ? "append" : "replace",
+          markSetId,
+          title: typeof args?.title === "string" && args.title.trim() ? args.title.trim() : undefined,
+          mode,
           focusIndex: typeof args?.focusIndex === "number" && args.focusIndex >= 1 ? Math.round(args.focusIndex) : 1,
           sourcePath: env.activeTabPath() ?? undefined,
         });
@@ -1414,14 +1429,15 @@ export function createV2Tools(env: V2AiEnv, host: V2ToolHost): WorkspaceTool<any
     },
     {
       ...clientTool("resource.clear_marks"),
-      describe: (args: { path?: string }) =>
-        `자료 화면 AI 마킹 정리 (${args?.path ? basename(String(args.path)) : "현재 자료"})`,
-      run: (args: { path?: string }) => {
+      describe: (args: { path?: string; markSetId?: string }) =>
+        `자료 화면 AI 마킹 정리 (${args?.markSetId ? args.markSetId : args?.path ? basename(String(args.path)) : "현재 자료"})`,
+      run: (args: { path?: string; markSetId?: string }) => {
         if (!host.clearResourceMarks) {
           return { ok: false, targetPath: null };
         }
         return host.clearResourceMarks(
-          typeof args?.path === "string" && args.path.trim() ? args.path.trim() : undefined
+          typeof args?.path === "string" && args.path.trim() ? args.path.trim() : undefined,
+          typeof args?.markSetId === "string" && args.markSetId.trim() ? args.markSetId.trim() : undefined
         );
       },
     },

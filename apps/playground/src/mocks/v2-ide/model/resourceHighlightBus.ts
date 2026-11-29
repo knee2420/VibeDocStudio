@@ -381,13 +381,25 @@ export interface ResourceAnnotationMark {
   readonly label: string;
   readonly note?: string;
   readonly tone: ResourceMarkTone;
+  readonly markSetId?: string;
+  readonly markSetTitle?: string;
+  readonly group?: string;
+  readonly cardId?: string;
   readonly cropDataUrl?: string;
   readonly createdAt: number;
+}
+
+export interface ResourceMarkSetInfo {
+  readonly id: string;
+  readonly title: string;
+  readonly count: number;
 }
 
 export interface ResourceMarksSnapshot {
   readonly marks: readonly ResourceAnnotationMark[];
   readonly focusedMarkId: string | null;
+  readonly activeMarkSetId?: string | null;
+  readonly markSets?: readonly ResourceMarkSetInfo[];
 }
 
 export interface ResourceViewerSnapshot {
@@ -408,6 +420,148 @@ let lastActiveViewerPath: string | null = null;
 const attachMarkListeners = new Set<AttachMarkListener>();
 let markSeq = 0;
 
+interface VaultMarksSyncConfig {
+  readonly vaultId: string;
+  readonly apiBaseUrl?: string;
+  readonly fetchFn?: typeof fetch;
+}
+
+let syncConfig: VaultMarksSyncConfig | null = null;
+const hydratedPaths = new Set<string>();
+const syncTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+export function configureVaultMarksSync(config: VaultMarksSyncConfig | null): void {
+  syncConfig = config;
+  hydratedPaths.clear();
+}
+
+function summarizeMarkSets(marks: readonly ResourceAnnotationMark[]): ResourceMarkSetInfo[] {
+  const byId = new Map<string, { title: string; count: number }>();
+  for (const m of marks) {
+    if (!m.markSetId) continue;
+    const cur = byId.get(m.markSetId);
+    if (cur) {
+      cur.count += 1;
+    } else {
+      byId.set(m.markSetId, { title: m.markSetTitle || m.markSetId.replace(/^lens:/, ""), count: 1 });
+    }
+  }
+  return Array.from(byId.entries()).map(([id, v]) => ({ id, title: v.title, count: v.count }));
+}
+
+function schedulePersistMarks(
+  normPath: string,
+  markSetId: string,
+  title: string,
+  marks: readonly ResourceAnnotationMark[],
+  mode: "replace_set" | "replace" | "append" | "delete"
+): void {
+  if (!syncConfig || !syncConfig.vaultId) return;
+  const cfg = syncConfig;
+  const timerKey = `${normPath}::${markSetId}`;
+  const prev = syncTimers.get(timerKey);
+  if (prev) clearTimeout(prev);
+  const handle = setTimeout(() => {
+    syncTimers.delete(timerKey);
+    const doFetch = cfg.fetchFn ?? fetch;
+    const base = `${(cfg.apiBaseUrl ?? "").replace(/\/$/, "")}/api/vaults/${encodeURIComponent(cfg.vaultId)}/marks`;
+    const payloadMarks = marks.map((m) => ({
+      id: m.id,
+      page: m.page,
+      bbox: m.bbox ? [...m.bbox] : undefined,
+      quote: m.quoteText,
+      label: m.label,
+      note: m.note,
+      tone: m.tone,
+      author: m.author,
+      group: m.group,
+      cardId: m.cardId,
+      markSetId: m.markSetId ?? markSetId,
+      markSetTitle: m.markSetTitle ?? title,
+      createdAt: m.createdAt,
+    }));
+    void doFetch(base, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        targetPath: normPath,
+        markSetId,
+        title,
+        mode,
+        marks: payloadMarks,
+      }),
+    }).catch(() => undefined);
+  }, 150);
+  syncTimers.set(timerKey, handle);
+}
+
+export async function hydrateVaultResourceMarks(targetPath: string): Promise<void> {
+  if (!syncConfig || !syncConfig.vaultId) return;
+  const norm = normalizeVaultPath(targetPath);
+  const hKey = `${syncConfig.vaultId}::${norm}`;
+  if (hydratedPaths.has(hKey)) return;
+  hydratedPaths.add(hKey);
+  try {
+    const doFetch = syncConfig.fetchFn ?? fetch;
+    const base = `${(syncConfig.apiBaseUrl ?? "").replace(/\/$/, "")}/api/vaults/${encodeURIComponent(syncConfig.vaultId)}/marks?targetPath=${encodeURIComponent(norm)}`;
+    const res = await doFetch(base);
+    if (!res.ok) return;
+    const body = (await res.json()) as {
+      sets?: Array<{
+        markSetId?: string;
+        title?: string;
+        marks?: Array<Record<string, unknown>>;
+      }>;
+    };
+    const sets = Array.isArray(body?.sets) ? body.sets : [];
+    if (sets.length === 0) return;
+    const cur = getResourceMarksSnapshot(norm);
+    const loaded: ResourceAnnotationMark[] = [];
+    for (const st of sets) {
+      const sid = typeof st.markSetId === "string" ? st.markSetId : "default";
+      const stitle = typeof st.title === "string" ? st.title : sid;
+      for (const raw of st.marks ?? []) {
+        const rawBox = Array.isArray(raw.bbox) && raw.bbox.length === 4 ? raw.bbox.map(Number) : null;
+        const bbox =
+          rawBox && rawBox.every(Number.isFinite)
+            ? ([rawBox[0], rawBox[1], rawBox[2], rawBox[3]] as const)
+            : undefined;
+        loaded.push({
+          id: typeof raw.id === "string" && raw.id ? raw.id : `rmk-${++markSeq}`,
+          targetPath: norm,
+          author: raw.author === "user" ? "user" : "ai",
+          index: 0,
+          page: typeof raw.page === "number" ? raw.page : undefined,
+          bbox,
+          quoteText: typeof raw.quote === "string" ? raw.quote : undefined,
+          label: typeof raw.label === "string" ? raw.label : "마크",
+          note: typeof raw.note === "string" ? raw.note : undefined,
+          tone:
+            raw.tone === "warning" || raw.tone === "question" || raw.tone === "highlight" || raw.tone === "user"
+              ? raw.tone
+              : "evidence",
+          markSetId: sid !== "default" ? sid : undefined,
+          markSetTitle: sid !== "default" ? stitle : undefined,
+          group: typeof raw.group === "string" ? raw.group : undefined,
+          cardId: typeof raw.cardId === "string" ? raw.cardId : undefined,
+          createdAt: typeof raw.createdAt === "number" ? raw.createdAt : Date.now(),
+        });
+      }
+    }
+    if (loaded.length === 0) return;
+    const existingIds = new Set(cur.marks.map((m) => m.id));
+    const merged = reindexMarks([...cur.marks, ...loaded.filter((m) => !existingIds.has(m.id))]);
+    emitMarks(norm, {
+      marks: merged,
+      focusedMarkId: cur.focusedMarkId,
+      activeMarkSetId: cur.activeMarkSetId ?? null,
+      markSets: summarizeMarkSets(merged),
+    });
+  } catch {
+    // 오프라인/모의 환경에서는 조용히 무시
+  }
+}
+
 function reindexMarks(marks: readonly ResourceAnnotationMark[]): ResourceAnnotationMark[] {
   let aiIdx = 0;
   let userIdx = 0;
@@ -418,16 +572,21 @@ function reindexMarks(marks: readonly ResourceAnnotationMark[]): ResourceAnnotat
 }
 
 function emitMarks(normPath: string, snapshot: ResourceMarksSnapshot): void {
-  markStores.set(normPath, snapshot);
+  const enriched: ResourceMarksSnapshot = {
+    ...snapshot,
+    activeMarkSetId: snapshot.activeMarkSetId ?? null,
+    markSets: summarizeMarkSets(snapshot.marks),
+  };
+  markStores.set(normPath, enriched);
   const subs = markListeners.get(normPath);
   if (subs) {
-    for (const fn of subs) fn(snapshot);
+    for (const fn of subs) fn(enriched);
   }
 }
 
 export function getResourceMarksSnapshot(targetPath: string): ResourceMarksSnapshot {
   const norm = normalizeVaultPath(targetPath);
-  return markStores.get(norm) ?? { marks: [], focusedMarkId: null };
+  return markStores.get(norm) ?? { marks: [], focusedMarkId: null, activeMarkSetId: null, markSets: [] };
 }
 
 export function subscribeResourceMarks(targetPath: string, listener: MarksListener): () => void {
@@ -449,25 +608,35 @@ export function setResourceMarks(
   targetPath: string,
   items: readonly Omit<ResourceAnnotationMark, "id" | "targetPath" | "index" | "createdAt">[],
   options: {
-    readonly mode?: "replace" | "append";
+    readonly mode?: "replace" | "append" | "replace_set";
     readonly author?: ResourceMarkAuthor;
     readonly focusIndex?: number;
+    readonly markSetId?: string;
+    readonly title?: string;
   } = {}
 ): ResourceMarksSnapshot {
   const norm = normalizeVaultPath(targetPath);
   const cur = getResourceMarksSnapshot(norm);
   const author = options.author ?? "ai";
-  const mode = options.mode ?? "replace";
+  const markSetId = options.markSetId?.trim() || undefined;
+  const markSetTitle = options.title?.trim() || (markSetId ? markSetId.replace(/^lens:/, "") : undefined);
+  const mode = options.mode ?? (markSetId ? "replace_set" : "replace");
   const now = Date.now();
 
   const preserved =
-    mode === "replace" ? cur.marks.filter((m) => m.author !== author) : [...cur.marks];
+    mode === "replace_set" && markSetId
+      ? cur.marks.filter((m) => m.markSetId !== markSetId)
+      : mode === "replace"
+      ? cur.marks.filter((m) => m.author !== author || Boolean(m.markSetId?.startsWith("lens:")))
+      : [...cur.marks];
 
   const created: ResourceAnnotationMark[] = items.map((it) => ({
     ...it,
     id: `rmk-${++markSeq}-${now.toString(36)}`,
     targetPath: norm,
     author: it.author ?? author,
+    markSetId: it.markSetId ?? markSetId,
+    markSetTitle: it.markSetTitle ?? markSetTitle,
     index: 0,
     createdAt: now,
   }));
@@ -478,9 +647,39 @@ export function setResourceMarks(
   const next: ResourceMarksSnapshot = {
     marks: merged,
     focusedMarkId: focused ? focused.id : cur.focusedMarkId,
+    activeMarkSetId: markSetId ?? cur.activeMarkSetId ?? null,
+    markSets: summarizeMarkSets(merged),
   };
   emitMarks(norm, next);
+  const persistSetId = markSetId ?? "default";
+  const persistMarks = merged.filter((m) => (m.markSetId ?? "default") === persistSetId);
+  schedulePersistMarks(norm, persistSetId, markSetTitle ?? persistSetId, persistMarks, mode);
   return next;
+}
+
+export function setActiveResourceMarkSet(targetPath: string, markSetId: string | null): void {
+  const norm = normalizeVaultPath(targetPath);
+  const cur = getResourceMarksSnapshot(norm);
+  const visible = markSetId ? cur.marks.filter((m) => m.markSetId === markSetId) : cur.marks;
+  const nextFocus =
+    cur.focusedMarkId && visible.some((m) => m.id === cur.focusedMarkId)
+      ? cur.focusedMarkId
+      : visible[0]?.id ?? null;
+  emitMarks(norm, { ...cur, activeMarkSetId: markSetId, focusedMarkId: nextFocus });
+}
+
+export function stepResourceMarkFocus(targetPath: string, delta: 1 | -1): ResourceAnnotationMark | null {
+  const norm = normalizeVaultPath(targetPath);
+  const cur = getResourceMarksSnapshot(norm);
+  const visible = cur.activeMarkSetId
+    ? cur.marks.filter((m) => m.markSetId === cur.activeMarkSetId)
+    : cur.marks;
+  if (visible.length === 0) return null;
+  const curIdx = visible.findIndex((m) => m.id === cur.focusedMarkId);
+  const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + visible.length) % visible.length;
+  const nextMark = visible[nextIdx];
+  emitMarks(norm, { ...cur, focusedMarkId: nextMark.id });
+  return nextMark;
 }
 
 export function addUserResourceMark(
@@ -503,35 +702,70 @@ export function addUserResourceMark(
   };
   const merged = reindexMarks([...cur.marks, raw]);
   const stored = merged.find((m) => m.id === raw.id) ?? raw;
-  emitMarks(norm, { marks: merged, focusedMarkId: stored.id });
+  emitMarks(norm, { ...cur, marks: merged, focusedMarkId: stored.id });
+  schedulePersistMarks(
+    norm,
+    "default",
+    "기본 마크",
+    merged.filter((m) => !m.markSetId),
+    "replace_set"
+  );
   return stored;
 }
 
 export function removeResourceMark(targetPath: string, markId: string): void {
   const norm = normalizeVaultPath(targetPath);
   const cur = getResourceMarksSnapshot(norm);
+  const target = cur.marks.find((m) => m.id === markId);
   const filtered = reindexMarks(cur.marks.filter((m) => m.id !== markId));
   emitMarks(norm, {
+    ...cur,
     marks: filtered,
     focusedMarkId: cur.focusedMarkId === markId ? null : cur.focusedMarkId,
   });
+  if (target) {
+    const sid = target.markSetId ?? "default";
+    schedulePersistMarks(
+      norm,
+      sid,
+      target.markSetTitle ?? sid,
+      filtered.filter((m) => (m.markSetId ?? "default") === sid),
+      "replace_set"
+    );
+  }
 }
 
-export function clearResourceMarks(targetPath: string, author?: ResourceMarkAuthor): void {
+export function clearResourceMarks(targetPath: string, author?: ResourceMarkAuthor, markSetId?: string): void {
   const norm = normalizeVaultPath(targetPath);
   const cur = getResourceMarksSnapshot(norm);
-  const remaining = author ? reindexMarks(cur.marks.filter((m) => m.author !== author)) : [];
+  const remaining = markSetId
+    ? reindexMarks(cur.marks.filter((m) => m.markSetId !== markSetId))
+    : author
+    ? reindexMarks(cur.marks.filter((m) => m.author !== author))
+    : [];
   const stillHasFocus = remaining.some((m) => m.id === cur.focusedMarkId);
+  const nextActiveSet =
+    markSetId && cur.activeMarkSetId === markSetId
+      ? null
+      : remaining.length === 0
+      ? null
+      : cur.activeMarkSetId ?? null;
   emitMarks(norm, {
     marks: remaining,
     focusedMarkId: stillHasFocus ? cur.focusedMarkId : null,
+    activeMarkSetId: nextActiveSet,
   });
+  if (markSetId) {
+    schedulePersistMarks(norm, markSetId, markSetId, [], "delete");
+  } else if (!author) {
+    schedulePersistMarks(norm, "default", "기본 마크", [], "replace");
+  }
 }
 
 export function focusResourceMark(targetPath: string, markId: string | null): void {
   const norm = normalizeVaultPath(targetPath);
   const cur = getResourceMarksSnapshot(norm);
-  emitMarks(norm, { marks: cur.marks, focusedMarkId: markId });
+  emitMarks(norm, { ...cur, focusedMarkId: markId });
 }
 
 export function reportResourceViewerState(input: Omit<ResourceViewerSnapshot, "updatedAt">): void {

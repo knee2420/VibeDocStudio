@@ -59,7 +59,7 @@ export interface KnowledgeDeckApi {
   scan(): Promise<VaultDeckView[]>;
   promote(paths: readonly string[], opts?: { title?: string; depth?: "structural" | "enriched" }): Promise<VaultDeckView>;
   setEnabled(deckId: string, enabled: boolean): Promise<VaultDeckView>;
-  reindex(deckId: string): Promise<VaultDeckView>;
+  reindex(deckId: string, opts?: { depth?: "structural" | "enriched" }): Promise<VaultDeckView>;
   remove(deckId: string): Promise<void>;
 }
 
@@ -90,8 +90,13 @@ export function createKnowledgeDeckApi(opts: {
       ).deck,
     setEnabled: (deckId, enabled) =>
       call<VaultDeckView>(`/decks/${encodeURIComponent(deckId)}/enabled`, { method: "POST", body: JSON.stringify({ enabled }) }),
-    reindex: async (deckId) =>
-      (await call<{ deck: VaultDeckView }>(`/decks/${encodeURIComponent(deckId)}/reindex`, { method: "POST", body: "{}" })).deck,
+    reindex: async (deckId, o) =>
+      (
+        await call<{ deck: VaultDeckView }>(`/decks/${encodeURIComponent(deckId)}/reindex`, {
+          method: "POST",
+          body: JSON.stringify(o?.depth ? { depth: o.depth } : {}),
+        })
+      ).deck,
     remove: async (deckId) => {
       await call(`/decks/${encodeURIComponent(deckId)}`, { method: "DELETE" });
     },
@@ -182,7 +187,7 @@ export interface KnowledgeDeckController {
   refresh(): Promise<void>;
   promote(paths: readonly string[], opts?: { title?: string; depth?: "structural" | "enriched" }): Promise<VaultDeckView | null>;
   setEnabled(deckId: string, enabled: boolean): Promise<void>;
-  reindex(deckId: string): Promise<void>;
+  reindex(deckId: string, opts?: { depth?: "structural" | "enriched" }): Promise<void>;
   remove(deckId: string): Promise<void>;
   setSkill(on: boolean): void;
   exclude(deckId: string, excluded?: boolean): void;
@@ -228,8 +233,19 @@ export function createKnowledgeDeckController(opts: {
 
   async function refresh(): Promise<void> {
     try {
+      const prevById = new Map(store.getState().decks.map((d) => [d.id, d]));
       const decks = await opts.api.scan();
       if (disposed) return;
+      for (const d of decks) {
+        const prev = prevById.get(d.id);
+        if (prev && (prev.status === "queued" || prev.status === "indexing")) {
+          if (d.status === "ready") {
+            log("ok", `지식 덱 색인 완료: ${d.title} (${deckSummary(d)})`);
+          } else if (d.status === "error" || d.status === "failed") {
+            log("warn", `지식 덱 색인 실패: ${d.title}${d.error ? ` — ${d.error}` : ""}`);
+          }
+        }
+      }
       store.setState({ decks, loaded: true, error: null });
       schedule();
     } catch (err) {
@@ -261,9 +277,10 @@ export function createKnowledgeDeckController(opts: {
         await refresh();
       }
     },
-    async reindex(deckId) {
+    async reindex(deckId, o) {
       try {
-        upsert(await opts.api.reindex(deckId));
+        upsert(await opts.api.reindex(deckId, o));
+        log("info", `지식 덱 재색인 시작 (${o?.depth === "enriched" ? "심층 LLM" : "구조"})`);
       } catch (err) {
         log("warn", `재색인 실패: ${err instanceof Error ? err.message : String(err)}`);
       }

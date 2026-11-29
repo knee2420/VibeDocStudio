@@ -910,16 +910,20 @@ class LocalVaultRepository:
                 for change_kind, raw_path in changes:
                     kinds_by_path.setdefault(raw_path, set()).add(change_kind)
 
+                emitted_paths: set[str] = set()
                 for raw_path, kinds in kinds_by_path.items():
                     target = Path(raw_path)
                     try:
                         rel = target.resolve().relative_to(root).as_posix()
                     except ValueError:
                         continue
+                    if rel in emitted_paths:
+                        continue
                     if self._is_self_echo(vault_id, rel, subscriber_client_id):
                         continue
 
                     if not target.exists():
+                        emitted_paths.add(rel)
                         yield {
                             "type": "delete",
                             "path": rel,
@@ -944,6 +948,7 @@ class LocalVaultRepository:
                             content = None
 
                     ev_type = "create" if kinds == {Change.added} else "modify"
+                    emitted_paths.add(dto.path)
                     yield {
                         "type": ev_type,
                         "node": dto.model_dump(),
@@ -952,6 +957,50 @@ class LocalVaultRepository:
                         "mtime": dto.mtime,
                         "origin": "external",
                     }
+
+                    # 원자적 폴더 스왑(`build.building → build`)으로 새 폴더가 한꺼번에 나타난 경우,
+                    # OS 워처가 하위 파일 이벤트를 누락할 수 있으므로 자식 트리 전체를 top-down 으로 전파한다.
+                    if dto.kind == "folder" and Change.added in kinds:
+                        child_budget = 800
+                        try:
+                            descendants = sorted(target.rglob("*"), key=lambda p: len(p.parts))
+                        except OSError:
+                            descendants = []
+                        for child in descendants:
+                            if child_budget <= 0:
+                                break
+                            if not _watch_filter(Change.added, str(child)):
+                                continue
+                            try:
+                                c_rel = child.resolve().relative_to(root).as_posix()
+                            except ValueError:
+                                continue
+                            if c_rel in emitted_paths:
+                                continue
+                            try:
+                                c_dto = _node_dto_from_path(root, child)
+                            except OSError:
+                                continue
+                            c_content: str | None = None
+                            if (
+                                c_dto.kind == "file"
+                                and c_dto.extension in TEXT_EXTENSIONS
+                                and (c_dto.size or 0) <= MAX_INLINE_TEXT_BYTES
+                            ):
+                                try:
+                                    c_content = child.read_text(encoding="utf-8")
+                                except (OSError, UnicodeDecodeError):
+                                    c_content = None
+                            emitted_paths.add(c_dto.path)
+                            child_budget -= 1
+                            yield {
+                                "type": "create",
+                                "node": c_dto.model_dump(),
+                                "path": c_dto.path,
+                                "content": c_content,
+                                "mtime": c_dto.mtime,
+                                "origin": "external",
+                            }
         finally:
             combined_stop.set()
 

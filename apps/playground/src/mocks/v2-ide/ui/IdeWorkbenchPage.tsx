@@ -70,6 +70,7 @@ import { scrapeAndSaveWebClipBundle } from "../model/clipClient";
 import { deckContextActions, deckFilePresentation, deckFolderPresentation } from "./deckExplorer";
 import {
   clearResourceMarks,
+  configureVaultMarksSync,
   getActiveResourceViewerState,
   getResourceMarksSnapshot,
   openResourceTagInPair,
@@ -486,6 +487,12 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
     });
   }, []);
 
+  useEffect(() => {
+    const vid = (runtime.vault as { readonly id?: string }).id ?? "";
+    configureVaultMarksSync(vid ? { vaultId: vid } : null);
+    return () => configureVaultMarksSync(null);
+  }, [runtime.vault]);
+
   // AI Composer 런타임 (볼트마다 하나) — studio @/shared/ai + ai-workspace 를 볼트 모델로 옮긴 것
   const ai = useMemo(
     () =>
@@ -534,11 +541,15 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
               label: m.label,
               note: m.note,
               tone: m.tone ?? "evidence",
+              group: m.group,
+              cardId: m.cardId,
             })),
             {
-              mode: cmd.mode ?? "replace",
+              mode: cmd.mode ?? (cmd.markSetId ? "replace_set" : "replace"),
               author: "ai",
               focusIndex: cmd.focusIndex ?? 1,
+              markSetId: cmd.markSetId,
+              title: cmd.title,
             }
           );
           // 대상 파일이 아직 화면에 열려 있지 않으면 페어 탭으로 자동 오픈
@@ -552,7 +563,7 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
           runtime.pushLog(
             "composer",
             "ok",
-            `AI 마킹 ${cmd.marks.length}건 -> ${resolved}${focused?.page ? ` (p.${focused.page})` : ""}`
+            `AI 마킹 ${cmd.marks.length}건${cmd.title ? ` [${cmd.title}]` : ""} -> ${resolved}${focused?.page ? ` (p.${focused.page})` : ""}`
           );
           return {
             ok: true,
@@ -562,7 +573,7 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
             opened: true,
           };
         },
-        clearResourceMarks: (pathArg) => {
+        clearResourceMarks: (pathArg, markSetId) => {
           const activeViewer = getActiveResourceViewerState(
             runtime.layout.getState().getActiveTab()?.resourceId ?? null
           );
@@ -570,7 +581,7 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
             ? resolveResourceVaultPath(runtime.vault, pathArg)
             : activeViewer?.path ?? null;
           if (!resolved) return { ok: false, targetPath: null };
-          clearResourceMarks(resolved, "ai");
+          clearResourceMarks(resolved, markSetId ? undefined : "ai", markSetId);
           return { ok: true, targetPath: resolved };
         },
         getActiveResourceViewer: () => {

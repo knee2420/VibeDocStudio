@@ -62,3 +62,22 @@ def test_upload_binary_keeps_bytes_and_numbers_duplicates(tmp_path: Path) -> Non
     assert odd.path == "evil name .pdf"
     root = repo._get_vault_root(DEFAULT_VAULT_ID)
     assert (root / first.path).read_bytes() == png
+
+
+def test_atomic_folder_swap_emits_nested_children(tmp_path: Path, monkeypatch) -> None:
+    repo = LocalVaultRepository(tmp_path)
+    root = repo._get_vault_root(DEFAULT_VAULT_ID)
+    build_dir = root / "guide.kdeck" / "build"
+    (build_dir / "cards").mkdir(parents=True, exist_ok=True)
+    (build_dir / "index.md").write_text("# guide", encoding="utf-8")
+    (build_dir / "cards" / "C-01-01.md").write_text("# card 1", encoding="utf-8")
+
+    # write_deck 의 build.building → build 교체 시 watchfiles 는 build 폴더 단일 added 이벤트만 줄 수 있다
+    events = _collect(repo, monkeypatch, [{(Change.added, str(build_dir))}])
+    paths = [ev["path"] for ev in events if ev["type"] == "create"]
+    assert "guide.kdeck/build" in paths
+    assert "guide.kdeck/build/index.md" in paths
+    assert "guide.kdeck/build/cards" in paths
+    assert "guide.kdeck/build/cards/C-01-01.md" in paths
+    # 부모 폴더가 자식 파일보다 먼저 방출되어야 탐색기 트리가 어긋나지 않는다
+    assert paths.index("guide.kdeck/build/cards") < paths.index("guide.kdeck/build/cards/C-01-01.md")
