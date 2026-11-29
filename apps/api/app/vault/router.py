@@ -18,6 +18,7 @@ from .schemas import (
     RenameEntryRequest,
     RevealEntryRequest,
     RevealEntryResponse,
+    SaveVaultMarksRequest,
     SeedVaultRequest,
     SeedVaultResponse,
     VaultAppState,
@@ -30,6 +31,7 @@ from .schemas import (
     VaultSessionPayload,
     VaultSummary,
     VaultTreeResponse,
+    VerifyVaultMarksRequest,
     WriteFileRequest,
 )
 from .use_cases import VaultService
@@ -255,6 +257,51 @@ def put_vault_cache(
     service: VaultService = Depends(Provide["vault_service"]),
 ) -> VaultMetadataCachePayload:
     return service.write_metadata_cache(vault_id, req)
+
+
+@router.get("/{vault_id}/marks")
+@inject
+def get_vault_marks(
+    vault_id: str,
+    targetPath: str | None = Query(default=None),
+    markSetId: str | None = Query(default=None),
+    service: VaultService = Depends(Provide["vault_service"]),
+) -> dict:
+    return service.read_marks(vault_id, target_path=targetPath, mark_set_id=markSetId)
+
+
+@router.put("/{vault_id}/marks")
+@inject
+def save_vault_marks(
+    vault_id: str,
+    req: SaveVaultMarksRequest,
+    service: VaultService = Depends(Provide["vault_service"]),
+) -> dict:
+    return service.save_marks(
+        vault_id,
+        target_path=req.targetPath,
+        mark_set_id=req.markSetId,
+        title=req.title,
+        marks=req.marks,
+        mode=req.mode,
+    )
+
+
+@router.post("/{vault_id}/marks/verify")
+@inject
+def verify_vault_marks(
+    vault_id: str,
+    req: VerifyVaultMarksRequest,
+    service: VaultService = Depends(Provide["vault_service"]),
+) -> dict:
+    return service.verify_marks(
+        vault_id,
+        target_path=req.targetPath,
+        mark_set_id=req.markSetId,
+        marks=req.marks,
+        render_previews=req.renderPreviews,
+        dpi=req.dpi,
+    )
 
 
 @router.get("/{vault_id}/events")

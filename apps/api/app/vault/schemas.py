@@ -144,3 +144,34 @@ class RevealEntryRequest(BaseModel):
 class RevealEntryResponse(BaseModel):
     ok: bool = True
     resolvedPath: str
+
+
+class VaultMarkItem(BaseModel):
+    id: str | None = None
+    page: int | None = None
+    bbox: list[float] | None = None
+    quote: str | None = None
+    label: str = ""
+    note: str | None = None
+    tone: str = "evidence"
+    source: str | None = None
+    group: str | None = None
+    cardId: str | None = None
+    markSetId: str | None = None
+    createdAt: int | None = None
+
+
+class SaveVaultMarksRequest(BaseModel):
+    targetPath: str = ""
+    markSetId: str = "default"
+    title: str = ""
+    mode: Literal["replace_set", "replace", "append", "delete"] = "replace_set"
+    marks: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class VerifyVaultMarksRequest(BaseModel):
+    targetPath: str
+    markSetId: str | None = None
+    marks: list[dict[str, Any]] | None = None
+    renderPreviews: bool = True
+    dpi: int = Field(default=135, ge=72, le=240)

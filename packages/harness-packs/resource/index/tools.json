@@ -135,6 +135,97 @@
   }
  },
  {
+  "name": "knowledge.synthesis",
+  "description": "덱 전체의 종합 지도(# 이 자료는 · # 가로축 교차 주제 · # ⚠️ 결손/상충/예외 · # 어디로 갈지 · L1 골격). 여러 덱을 비교(교차 조인)하거나 전체 그림을 먼저 파악할 때 첫 호출로 쓴다",
+  "risk": "read",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "deckId": {
+     "type": "string",
+     "description": "덱 id. 생략 시 첨부된 모든 덱의 종합을 함께 돌려준다"
+    }
+   }
+  }
+ },
+ {
+  "name": "knowledge.locate",
+  "description": "사용자가 PDF에서 포인팅/드래그한 (page, bbox) 좌표를 표준 계층 경로(Part>Chapter>Section) · L5 공간 블록(KEYPOINT/유의사항/사례/그림) · 소속 카드 · # 밖으로 교차 연결 · 관련 가로축으로 즉시 역매핑한다",
+  "risk": "read",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "deckId": {
+     "type": "string",
+     "description": "덱 id. 첨부된 덱이 하나면 생략"
+    },
+    "page": {
+     "type": "integer",
+     "description": "PDF 1-based 페이지 번호"
+    },
+    "bbox": {
+     "type": "array",
+     "items": {
+      "type": "number"
+     },
+     "minItems": 4,
+     "maxItems": 4,
+     "description": "0..1000 정규화 영역 [ymin, xmin, ymax, xmax] (생략하면 해당 페이지 전체 블록 반환)"
+    },
+    "source": {
+     "type": "string",
+     "description": "파일명 필터 (선택)"
+    }
+   },
+   "required": [
+    "page"
+   ]
+  }
+ },
+ {
+  "name": "knowledge.filter_blocks",
+  "description": "특정 계층 노드(nodeIds, 하위 절 자동 포함) 또는 섹션 범위에서 L5 역할(chapter_cover · callout:KEYPOINT · callout:ADVICE · warning · example · table · figure)에 해당하는 블록과 정확한 (page, bbox) 좌표를 일괄 추출한다. 맞춤형 읽기 렌즈 마킹 생성에 핵심적으로 쓴다",
+  "risk": "read",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "deckId": {
+     "type": "string",
+     "description": "덱 id. 첨부된 덱이 하나면 생략"
+    },
+    "nodeIds": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "표준 계층 nodeId 목록 (예: ['D01.P05.C01', 'D01.P05.C03']) — 하위 절 자동 포함"
+    },
+    "sectionIds": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "섹션 id 목록 (선택)"
+    },
+    "roles": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "필터할 역할 목록 (예: ['chapter_cover', 'callout:KEYPOINT', 'warning', 'example', 'table', 'figure'])"
+    },
+    "query": {
+     "type": "string",
+     "description": "블록 텍스트 내 키워드 추가 필터 (선택)"
+    },
+    "limit": {
+     "type": "integer",
+     "description": "최대 반환 개수 (기본 60)"
+    }
+   }
+  }
+ },
+ {
   "name": "knowledge.source",
   "description": "카드의 원문 조각(줄 번호 포함). 정확한 문구 · 값 · 표 셀을 인용하기 직전에 확인한다",
   "risk": "read",

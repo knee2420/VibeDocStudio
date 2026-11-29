@@ -163,6 +163,14 @@
           "highlight"
          ],
          "description": "마크 성격 색상: evidence(근거·초록), warning(주의/리스크·빨강), question(확인 필요·파랑), highlight(강조·노랑)"
+        },
+        "group": {
+         "type": "string",
+         "description": "읽기 렌즈 내 소그룹/챕터 라벨 (예: '필독 Ch.2 SFR', '예외·주의', '핵심 KEYPOINT')"
+        },
+        "cardId": {
+         "type": "string",
+         "description": "근거 지식 카드 id (선택, 예: 'C-05-05')"
         }
        },
        "required": [
@@ -170,13 +178,22 @@
        ]
       }
      },
+     "markSetId": {
+      "type": "string",
+      "description": "이름 붙은 영속 읽기 렌즈/마크 세트 id (예: 'lens:부산대-AX포털-필독'). 지정하면 볼트 .vibe/resource-marks.json 에 세트로 저장·전환된다."
+     },
+     "title": {
+      "type": "string",
+      "description": "읽기 렌즈 표시 제목 (예: '부산대 AX 포털 지원사업 필독 렌즈')"
+     },
      "mode": {
       "type": "string",
       "enum": [
        "replace",
-       "append"
+       "append",
+       "replace_set"
       ],
-      "description": "replace(기본): 기존 AI 마크를 교체 · append: 기존 AI 마크에 이어서 추가"
+      "description": "replace(기본): 기존 AI 마크 교체 · append: 이어 추가 · replace_set: 지정한 markSetId 세트만 교체하고 다른 렌즈와 사용자 마크는 보존"
      },
      "focusIndex": {
       "type": "integer",
@@ -190,7 +207,7 @@
   },
   {
    "name": "resource.clear_marks",
-   "description": "PDF/이미지 뷰어 위에 표시된 AI 마킹 오버레이를 정리(제거)한다.",
+   "description": "PDF/이미지 뷰어 위에 표시된 AI 마킹 오버레이(또는 특정 markSetId 읽기 렌즈)를 정리(제거)한다.",
    "risk": "ui",
    "inputSchema": {
     "type": "object",
@@ -198,6 +215,10 @@
      "path": {
       "type": "string",
       "description": "대상 파일 경로. 생략하면 현재 열린 PDF/이미지 뷰어의 AI 마크를 제거한다."
+     },
+     "markSetId": {
+      "type": "string",
+      "description": "특정 읽기 렌즈 세트만 삭제할 때 지정 (생략 시 일반 AI 마크 정리)"
      }
     }
    }

@@ -41,6 +41,12 @@ class _Loaded:
     texts: dict[str, list[str]]
     index: dict[str, dict[str, Counter]]
     idf: dict[str, float]
+    #: kdeck/2 확장 산출물 (kdeck/1 호환: 없으면 빈 값)
+    hierarchy: list[dict[str, Any]]
+    node_by_id: dict[str, dict[str, Any]]
+    page_offsets: dict[str, int]
+    blocks: list[dict[str, Any]]
+    synthesis: dict[str, Any]
 
 
 def _stem(tok: str) -> str:
@@ -110,6 +116,28 @@ class DeckReader:
                 df.update(seen)
             n = max(len(cards), 1)
             idf = {tok: math.log(1 + (n - d + 0.5) / (d + 0.5)) for tok, d in df.items()}
+
+            def read_opt(name: str, default: Any) -> Any:
+                p = self.deck_dir / name
+                if not p.is_file():
+                    return default
+                try:
+                    return json.loads(p.read_text(encoding="utf-8"))
+                except Exception:
+                    return default
+
+            hraw = read_opt("hierarchy.json", {})
+            hnodes = hraw.get("nodes") if isinstance(hraw, dict) else []
+            if not isinstance(hnodes, list):
+                hnodes = []
+            page_offsets = hraw.get("pageOffsets") if isinstance(hraw, dict) and isinstance(hraw.get("pageOffsets"), dict) else {}
+            blocks = read_opt("blocks.json", [])
+            if not isinstance(blocks, list):
+                blocks = []
+            synthesis = read_opt("synthesis.json", {})
+            if not isinstance(synthesis, dict):
+                synthesis = {}
+
             self._loaded = _Loaded(
                 stamp=stamp,
                 manifest=read("deck.json"),
@@ -124,6 +152,11 @@ class DeckReader:
                 texts=texts,
                 index=index,
                 idf=idf,
+                hierarchy=hnodes,
+                node_by_id={str(nd.get("nodeId") or ""): nd for nd in hnodes if isinstance(nd, dict) and nd.get("nodeId")},
+                page_offsets=page_offsets,
+                blocks=blocks,
+                synthesis=synthesis,
             )
             return self._loaded
 
@@ -140,16 +173,320 @@ class DeckReader:
         d = self._load()
         st = d.manifest.get("stats", {})
         lines = [
-            f"덱: {d.manifest.get('title')} (deckId={d.manifest.get('deckId')}, depth={d.manifest.get('depth')})",
+            f"덱: {d.manifest.get('title')} (deckId={d.manifest.get('deckId')}, depth={d.manifest.get('depth')}, schema={d.manifest.get('schema', 'kdeck/1')})",
             f"원본 {st.get('files')} · 섹션 {st.get('sections')} · 카드 {st.get('cards')} · 표 {st.get('tables')} · 그림 {st.get('figures')} · 코드 {st.get('codeBlocks')}",
-            "섹션 지도 (id | 제목 | 원본 | 카드 수 | 키워드):",
         ]
+        ov = str(d.synthesis.get("overview") or "").strip()
+        if ov:
+            lines.append(f"개요: {ov[:320]}")
+        axes = d.synthesis.get("crossCuttingAxes") or []
+        if axes:
+            lines.append("가로축: " + " | ".join(str(a.get("axis") or "") for a in axes[:5] if isinstance(a, dict)))
+        defects = d.synthesis.get("defectsAndConflicts") or []
+        if defects:
+            lines.append("⚠️ 주의·결손: " + " ; ".join(str(x.get("note") or "")[:100] for x in defects[:2] if isinstance(x, dict)))
+        lines.append("섹션 지도 (id | 제목 | 원본/쪽 | 카드 수 | 키워드):")
         for sec in d.sections:
-            lines.append(f"{sec.section_id} | {sec.title} | {sec.source} | {len(sec.card_ids)} | {', '.join(sec.keywords[:5])}")
+            pg = (
+                f"p.{sec.pages[0]}-{sec.pages[1]}" if sec.pages and len(sec.pages) == 2 and sec.pages[0] != sec.pages[1]
+                else (f"p.{sec.pages[0]}" if sec.pages else sec.source)
+            )
+            lines.append(f"{sec.section_id} | {sec.title} | {pg} | {len(sec.card_ids)} | {', '.join(sec.keywords[:5])}")
         text = "\n".join(lines)
         if len(text) > max_chars:
-            text = text[:max_chars] + "\n…(섹션이 더 있다 — knowledge.toc 로 전체 목차를 본다)"
+            text = text[:max_chars] + "\n…(섹션이 더 있다 — knowledge.toc / knowledge.synthesis 로 전체 구조를 본다)"
         return text
+
+    def synthesis(self) -> dict[str, Any]:
+        """문서 전체 종합(`# 이 자료는`, `# 가로축`, `# ⚠️ 결손·상충`, `# 어디로 갈지`, L1 골격)."""
+        d = self._load()
+        l1_outline = [
+            {
+                "nodeId": nd.get("nodeId"),
+                "title": nd.get("title"),
+                "pages": nd.get("pages"),
+                "origin": nd.get("origin"),
+                "childrenCount": len(nd.get("childrenIds") or []),
+            }
+            for nd in d.hierarchy
+            if nd.get("level") == 1
+        ]
+        return {
+            "schema": d.manifest.get("schema", "kdeck/1"),
+            "overview": d.synthesis.get("overview") or "",
+            "crossCuttingAxes": d.synthesis.get("crossCuttingAxes") or [],
+            "defectsAndConflicts": d.synthesis.get("defectsAndConflicts") or [],
+            "routingGuide": d.synthesis.get("routingGuide") or [],
+            "pageOffsets": d.page_offsets,
+            "l1Outline": l1_outline,
+            "sections": len(d.sections),
+            "cards": len(d.cards),
+            "blocks": len(d.blocks),
+        }
+
+    def _node_path(self, d: _Loaded, node_id: str) -> list[str]:
+        out: list[str] = []
+        cur = d.node_by_id.get(node_id)
+        guard = 0
+        while cur and cur.get("level", 0) > 0 and guard < 12:
+            out.append(str(cur.get("title") or ""))
+            cur = d.node_by_id.get(str(cur.get("parentId") or ""))
+            guard += 1
+        out.reverse()
+        return out
+
+    @staticmethod
+    def _bbox_overlap_score(a: list[int], b: list[int]) -> float:
+        """두 [y0, x0, y1, x1] 박스 간의 IoU + 포함률 조합 점수(0..1)."""
+        iy0, ix0 = max(a[0], b[0]), max(a[1], b[1])
+        iy1, ix1 = min(a[2], b[2]), min(a[3], b[3])
+        if iy1 <= iy0 or ix1 <= ix0:
+            return 0.0
+        inter = float((iy1 - iy0) * (ix1 - ix0))
+        area_a = max(1.0, float((a[2] - a[0]) * (a[3] - a[1])))
+        area_b = max(1.0, float((b[2] - b[0]) * (b[3] - b[1])))
+        iou = inter / max(1.0, area_a + area_b - inter)
+        contain = inter / min(area_a, area_b)
+        return round(0.5 * iou + 0.5 * contain, 4)
+
+    def locate(self, page: int, bbox: Optional[list[float]] = None, *, source: str = "") -> dict[str, Any]:
+        """사용자가 포인팅한 (page, bbox) 좌표를 표준 계층 노드 · L5 블록 · 카드 · 그림 · 가로축으로 역매핑한다."""
+        d = self._load()
+        qbox = [int(round(x)) for x in bbox[:4]] if isinstance(bbox, (list, tuple)) and len(bbox) >= 4 else None
+        src_filter = source.strip().lower()
+
+        page_blocks: list[tuple[float, dict[str, Any]]] = []
+        for b in d.blocks:
+            if b.get("page") != page:
+                continue
+            card = d.by_id.get(str(b.get("cardId") or ""))
+            if src_filter and card and src_filter not in card.anchor.source.lower():
+                continue
+            bb = b.get("bbox")
+            if qbox is not None and isinstance(bb, list) and len(bb) >= 4:
+                score = self._bbox_overlap_score(qbox, [int(x) for x in bb[:4]])
+                # 겹침이 조금이라도 있거나, 같은 페이지의 콜아웃/유의사항/그림은 보조 문맥으로 유지
+                if score > 0:
+                    page_blocks.append((score, b))
+            else:
+                page_blocks.append((1.0, b))
+
+        # qbox 가 있는데 겹친 블록이 0건이면 해당 페이지 전체 블록을 거리순으로 반환(절대 빈손 반환 방지)
+        fallback_used = False
+        if qbox is not None and not page_blocks:
+            fallback_used = True
+            qcy = (qbox[0] + qbox[2]) / 2.0
+            qcx = (qbox[1] + qbox[3]) / 2.0
+            for b in d.blocks:
+                if b.get("page") != page:
+                    continue
+                bb = b.get("bbox")
+                if isinstance(bb, list) and len(bb) >= 4:
+                    dist = math.hypot(((bb[0] + bb[2]) / 2.0) - qcy, ((bb[1] + bb[3]) / 2.0) - qcx)
+                    page_blocks.append((round(1.0 / (1.0 + dist / 100.0), 4), b))
+                else:
+                    page_blocks.append((0.1, b))
+
+        if qbox is not None:
+            page_blocks.sort(key=lambda x: (-x[0], (x[1].get("bbox") or [0])[0]))
+        else:
+            page_blocks.sort(key=lambda x: ((x[1].get("bbox") or [0, 0])[0], (x[1].get("bbox") or [0, 0])[1]))
+
+        matched_blocks = []
+        card_ids_ordered: list[str] = []
+        node_ids_ordered: list[str] = []
+        for score, b in page_blocks[:24]:
+            cid = str(b.get("cardId") or "")
+            nid = str(b.get("nodeId") or "")
+            if cid and cid not in card_ids_ordered:
+                card_ids_ordered.append(cid)
+            if nid and nid not in node_ids_ordered:
+                node_ids_ordered.append(nid)
+            matched_blocks.append({
+                "blockId": b.get("blockId"),
+                "role": b.get("role"),
+                "subrole": b.get("subrole") or "",
+                "score": score,
+                "page": b.get("page"),
+                "printedPage": b.get("printedPage"),
+                "bbox": b.get("bbox"),
+                "text": str(b.get("text") or "")[:360],
+                "nodeId": nid,
+                "cardId": cid,
+            })
+
+        # 블록이 없는 경우라도 카드의 anchor.page / regions 로 매칭
+        if not card_ids_ordered:
+            for c in d.cards:
+                if c.anchor.page == page or any(r.get("page") == page for r in c.anchor.regions):
+                    if not src_filter or src_filter in c.anchor.source.lower():
+                        card_ids_ordered.append(c.card_id)
+
+        cards_out = self.cards(card_ids_ordered[:4])
+        # 해당 페이지 자산(표·그림 + cropPath + visualSummary)
+        assets_out = []
+        for a in d.assets:
+            if a.anchor.page == page and (not src_filter or src_filter in a.anchor.source.lower()):
+                ov = self._bbox_overlap_score(qbox, a.bbox) if (qbox and a.bbox) else 1.0
+                assets_out.append({
+                    "id": a.asset_id,
+                    "kind": a.kind,
+                    "caption": a.caption,
+                    "bbox": a.bbox,
+                    "overlap": ov,
+                    "cropPath": a.crop_path,
+                    "visualSummary": a.visual_summary,
+                    "columns": a.columns[:8],
+                    "rows": a.rows,
+                    "cardId": a.card_id,
+                    "source": a.anchor.source,
+                })
+
+        # 계층 경로 & 관련 가로축
+        primary_node_id = node_ids_ordered[0] if node_ids_ordered else (d.by_id[card_ids_ordered[0]].node_id if card_ids_ordered and card_ids_ordered[0] in d.by_id else "")
+        hierarchy_path = self._node_path(d, primary_node_id) if primary_node_id else (d.by_id[card_ids_ordered[0]].heading_path if card_ids_ordered and card_ids_ordered[0] in d.by_id else [])
+        card_set = set(card_ids_ordered)
+        related_axes = [
+            {
+                "axis": ax.get("axis"),
+                "description": ax.get("description"),
+                "pages": ax.get("pages", [])[:10],
+                "cardIds": ax.get("cardIds", [])[:8],
+            }
+            for ax in (d.synthesis.get("crossCuttingAxes") or [])
+            if isinstance(ax, dict) and (set(ax.get("cardIds") or []) & card_set or page in (ax.get("pages") or []))
+        ]
+        source_file = d.by_id[card_ids_ordered[0]].anchor.source if card_ids_ordered and card_ids_ordered[0] in d.by_id else ""
+        return {
+            "page": page,
+            "queryBbox": qbox,
+            "fallbackToPage": fallback_used,
+            "source": source_file,
+            "nodeId": primary_node_id,
+            "hierarchyPath": hierarchy_path,
+            "blocks": matched_blocks,
+            "cards": cards_out,
+            "assets": assets_out[:12],
+            "relatedAxes": related_axes[:6],
+        }
+
+    def filter_blocks(
+        self,
+        *,
+        node_ids: Optional[list[str]] = None,
+        section_ids: Optional[list[str]] = None,
+        roles: Optional[list[str]] = None,
+        query: str = "",
+        limit: int = 60,
+    ) -> dict[str, Any]:
+        """지정한 계층 노드/섹션 범위에서 특정 L5 역할(callout:KEYPOINT · warning · table · figure · chapter_cover 등)의 블록과 정확 bbox 를 추출한다."""
+        d = self._load()
+
+        # node_ids 가 주어지면 모든 자손 계층 노드까지 자동 확장한다 (예: Chapter 노드 하나로 하위 절 전부 포함!)
+        allowed_nodes: Optional[set[str]] = None
+        if node_ids:
+            allowed_nodes = set()
+            queue = [str(n).strip() for n in node_ids if str(n).strip()]
+            while queue:
+                cur = queue.pop(0)
+                if cur in allowed_nodes:
+                    continue
+                allowed_nodes.add(cur)
+                nd = d.node_by_id.get(cur)
+                if nd:
+                    for ch in nd.get("childrenIds") or []:
+                        if ch not in allowed_nodes:
+                            queue.append(str(ch))
+
+        allowed_sections = {str(s).strip() for s in (section_ids or []) if str(s).strip()} or None
+        wanted_roles = [str(r).strip().lower() for r in (roles or []) if str(r).strip()]
+        want_chapter_cover = "chapter_cover" in wanted_roles
+        block_roles = [r for r in wanted_roles if r != "chapter_cover"]
+        q_toks = set(_toks(query)) if query.strip() else set()
+
+        def role_matches(b: dict[str, Any]) -> bool:
+            if not block_roles:
+                return not want_chapter_cover
+            role = str(b.get("role") or "").lower()
+            sub = str(b.get("subrole") or "").lower()
+            full = f"{role}:{sub}" if sub else role
+            for wr in block_roles:
+                if wr == role or wr == full or (":" in wr and full == wr) or (sub and wr == sub):
+                    return True
+            return False
+
+        results: list[dict[str, Any]] = []
+
+        # 1) `chapter_cover` 가 요청되면 선택된 상위 계층 노드의 첫 페이지 앵커를 표지 마크 후보로 먼저 추가
+        if want_chapter_cover:
+            cover_nodes = (
+                [d.node_by_id[nid] for nid in (node_ids or []) if nid in d.node_by_id]
+                if node_ids
+                else [nd for nd in d.hierarchy if nd.get("level") in (1, 2)]
+            )
+            for nd in cover_nodes:
+                pages = nd.get("pages")
+                p_start = int(pages[0]) if isinstance(pages, list) and pages else None
+                if p_start is None:
+                    continue
+                # 해당 첫 페이지 최상단 블록의 bbox 를 대표 좌표로 사용 (없으면 상단 배너 영역)
+                top_blk = next(
+                    (b for b in d.blocks if b.get("page") == p_start and b.get("bbox")),
+                    None,
+                )
+                results.append({
+                    "blockId": f"COVER-{nd.get('nodeId')}",
+                    "role": "chapter_cover",
+                    "subrole": f"L{nd.get('level')}",
+                    "page": p_start,
+                    "printedPage": nd.get("printedPage"),
+                    "bbox": (top_blk.get("bbox") if top_blk else [80, 80, 220, 900]),
+                    "text": str(nd.get("title") or ""),
+                    "nodeId": nd.get("nodeId"),
+                    "nodePath": self._node_path(d, str(nd.get("nodeId") or "")),
+                    "cardId": (nd.get("cardIds") or [""])[0],
+                    "sectionId": d.by_id[(nd.get("cardIds") or [""])[0]].section_id if (nd.get("cardIds") and nd["cardIds"][0] in d.by_id) else "",
+                    "source": str(nd.get("source") or ""),
+                })
+
+        # 2) L5 DocBlock 필터링
+        for b in d.blocks:
+            nid = str(b.get("nodeId") or "")
+            cid = str(b.get("cardId") or "")
+            card = d.by_id.get(cid)
+            sid = card.section_id if card else ""
+            if allowed_nodes is not None and nid not in allowed_nodes:
+                continue
+            if allowed_sections is not None and sid not in allowed_sections:
+                continue
+            if not role_matches(b):
+                continue
+            txt = str(b.get("text") or "")
+            if q_toks and not (q_toks & set(_toks(txt))):
+                continue
+            results.append({
+                "blockId": b.get("blockId"),
+                "role": b.get("role"),
+                "subrole": b.get("subrole") or "",
+                "page": b.get("page"),
+                "printedPage": b.get("printedPage"),
+                "bbox": b.get("bbox"),
+                "text": txt[:320],
+                "nodeId": nid,
+                "nodePath": self._node_path(d, nid),
+                "cardId": cid,
+                "sectionId": sid,
+                "source": card.anchor.source if card else "",
+            })
+
+        # 페이지 · 세로 위치 순 정렬
+        results.sort(key=lambda r: (r.get("page") or 0, (r.get("bbox") or [0])[0]))
+        total = len(results)
+        return {
+            "total": total,
+            "truncated": total > limit,
+            "blocks": results[:limit],
+        }
 
     def toc(self, section_id: Optional[str] = None, max_level: int = 3, max_lines: int = 500) -> dict[str, Any]:
         d = self._load()
@@ -175,7 +512,26 @@ class DeckReader:
                 walk(node.get("children") or [], depth + 1)
 
         walk(d.toc, 0)
-        return {"toc": "\n".join(out), "truncated": len(out) >= max_lines, "sections": len(d.sections), "cards": len(d.cards)}
+        hierarchy_outline = [
+            {
+                "nodeId": nd.get("nodeId"),
+                "level": nd.get("level"),
+                "parentId": nd.get("parentId"),
+                "title": nd.get("title"),
+                "pages": nd.get("pages"),
+                "origin": nd.get("origin"),
+                "blockCounts": nd.get("blockCounts") or {},
+            }
+            for nd in d.hierarchy
+            if 1 <= int(nd.get("level") or 0) <= max_level
+        ][:200]
+        return {
+            "toc": "\n".join(out),
+            "truncated": len(out) >= max_lines,
+            "sections": len(d.sections),
+            "cards": len(d.cards),
+            **({"hierarchy": hierarchy_outline, "pageOffsets": d.page_offsets} if hierarchy_outline else {}),
+        }
 
     def section(self, section_id: str) -> dict[str, Any]:
         d = self._load()
@@ -212,11 +568,26 @@ class DeckReader:
                 "path": " > ".join(card.heading_path),
                 "summary": card.summary,
                 "elements": [e.to_dict() for e in card.elements[:max_elements]],
-                "assets": [{"id": a.asset_id, "kind": a.kind, "caption": a.caption, "columns": a.columns, "rows": a.rows}
-                           for a in (assets[x] for x in card.asset_ids if x in assets) if a.kind != "code"][:8],
+                "assets": [
+                    {
+                        "id": a.asset_id,
+                        "kind": a.kind,
+                        "caption": a.caption,
+                        "columns": a.columns,
+                        "rows": a.rows,
+                        **({"bbox": a.bbox} if a.bbox else {}),
+                        **({"cropPath": a.crop_path} if a.crop_path else {}),
+                        **({"visualSummary": a.visual_summary} if a.visual_summary else {}),
+                    }
+                    for a in (assets[x] for x in card.asset_ids if x in assets) if a.kind != "code"
+                ][:8],
                 "linksOut": [{"cardId": x, "title": d.by_id[x].title} for x in card.links_out if x in d.by_id],
+                **({"crossLinks": [cl.to_dict() for cl in card.cross_links]} if card.cross_links else {}),
+                **({"roleTags": card.role_tags} if card.role_tags else {}),
+                **({"nodeId": card.node_id} if card.node_id else {}),
                 "source": card.anchor.label(),
                 **({"page": card.anchor.page} if card.anchor.page else {}),
+                **({"bbox": card.anchor.bbox} if card.anchor.bbox else {}),
             })
         return out
 
@@ -227,7 +598,7 @@ class DeckReader:
         if q:
             scored = []
             for a in items:
-                hay = set(_toks(f"{a.caption} {a.summary} {' '.join(a.columns)} {' '.join(a.row_keys)} {d.by_id[a.card_id].title}"))
+                hay = set(_toks(f"{a.caption} {a.summary} {a.visual_summary} {' '.join(a.columns)} {' '.join(a.row_keys)} {d.by_id[a.card_id].title}"))
                 hit = len(q & hay)
                 if hit:
                     scored.append((hit, a))
@@ -235,9 +606,22 @@ class DeckReader:
         return {
             "total": len(items),
             "assets": [
-                {"id": a.asset_id, "kind": a.kind, "caption": a.caption, "summary": a.summary[:160], "columns": a.columns,
-                 "rows": a.rows, "rowKeys": a.row_keys[:12], "target": a.target, "cardId": a.card_id,
-                 "source": a.anchor.label()}
+                {
+                    "id": a.asset_id,
+                    "kind": a.kind,
+                    "caption": a.caption,
+                    "summary": a.summary[:160],
+                    "columns": a.columns,
+                    "rows": a.rows,
+                    "rowKeys": a.row_keys[:12],
+                    "target": a.target,
+                    "cardId": a.card_id,
+                    "source": a.anchor.label(),
+                    **({"page": a.anchor.page} if a.anchor.page else {}),
+                    **({"bbox": a.bbox} if a.bbox else {}),
+                    **({"cropPath": a.crop_path} if a.crop_path else {}),
+                    **({"visualSummary": a.visual_summary} if a.visual_summary else {}),
+                }
                 for a in items[:limit]
             ],
         }
@@ -488,6 +872,7 @@ class _ScopedReader(DeckReader):
                           "codeBlocks": sum(1 for a in assets if a.kind == "code")})
             manifest["stats"] = stats
             manifest["scopedSections"] = sorted(keep)
+            scoped_blocks = [b for b in full.blocks if str(b.get("cardId") or "") in ids]
             self._view = _Loaded(
                 stamp=full.stamp,
                 manifest=manifest,
@@ -502,6 +887,11 @@ class _ScopedReader(DeckReader):
                 texts={k: v for k, v in full.texts.items() if k in ids},
                 index={k: v for k, v in full.index.items() if k in ids},
                 idf=full.idf,
+                hierarchy=full.hierarchy,
+                node_by_id=full.node_by_id,
+                page_offsets=full.page_offsets,
+                blocks=scoped_blocks,
+                synthesis=full.synthesis,
             )
             return self._view
 

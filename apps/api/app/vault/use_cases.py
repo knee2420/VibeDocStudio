@@ -147,5 +147,62 @@ class VaultService:
             subscriber_client_id=client_id,
         )
 
+    def read_marks(
+        self,
+        vault_id: str,
+        *,
+        target_path: str | None = None,
+        mark_set_id: str | None = None,
+    ) -> dict[str, Any]:
+        from .marks import load_mark_sets
+
+        root = self._repo._get_vault_root(vault_id)
+        return load_mark_sets(root, target_path=target_path, mark_set_id=mark_set_id)
+
+    def save_marks(
+        self,
+        vault_id: str,
+        *,
+        target_path: str,
+        mark_set_id: str = "default",
+        title: str = "",
+        marks: list[dict[str, Any]] | None = None,
+        mode: str = "replace_set",
+    ) -> dict[str, Any]:
+        from .marks import save_mark_set
+
+        root = self._repo._get_vault_root(vault_id)
+        return save_mark_set(
+            root,
+            target_path=target_path,
+            mark_set_id=mark_set_id,
+            title=title,
+            marks=marks,
+            mode=mode,
+        )
+
+    def verify_marks(
+        self,
+        vault_id: str,
+        *,
+        target_path: str,
+        mark_set_id: str | None = None,
+        marks: list[dict[str, Any]] | None = None,
+        render_previews: bool = True,
+        dpi: int = 135,
+    ) -> dict[str, Any]:
+        from .marks import _PREVIEWS_REL, load_mark_sets, verify_pdf_marks
+
+        root = self._repo._get_vault_root(vault_id)
+        resolved = self.resolve_raw_file(vault_id, target_path)
+        if marks is None:
+            loaded = load_mark_sets(root, target_path=target_path, mark_set_id=mark_set_id)
+            collected: list[dict[str, Any]] = []
+            for st in loaded.get("sets") or []:
+                collected.extend(st.get("marks") or [])
+            marks = collected
+        preview_dir = (root / _PREVIEWS_REL) if render_previews else None
+        return verify_pdf_marks(resolved, marks, preview_dir=preview_dir, dpi=dpi)
+
     def shutdown(self) -> None:
         self._repo.shutdown()

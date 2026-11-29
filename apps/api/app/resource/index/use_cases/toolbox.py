@@ -81,6 +81,9 @@ class KnowledgeToolbox:
         """도구 카드 한 줄 요약."""
         short = {
             "knowledge.toc": lambda a: f"목차 {a.get('sectionId') or ''}".strip(),
+            "knowledge.synthesis": lambda a: f"문서 전체 종합 {a.get('deckId') or ''}".strip(),
+            "knowledge.locate": lambda a: f"위치 역매핑 p.{a.get('page', '?')}",
+            "knowledge.filter_blocks": lambda a: f"블록 필터 {', '.join(a.get('roles') or [])}".strip(),
             "knowledge.lookup": lambda a: f"색인 찾기: {a.get('query', '')}",
             "knowledge.grep": lambda a: f"원문 grep: {a.get('pattern', '')}",
             "knowledge.section": lambda a: f"섹션 {a.get('sectionId', '')}",
@@ -98,7 +101,11 @@ class KnowledgeToolbox:
             raise KeyError(f"알 수 없는 도구: {name}")
         if not scope:
             raise PermissionError("이 대화에 첨부된 지식 덱이 없습니다. Resource Manager 에서 덱을 첨부하세요.")
-        deck_ids = self._resolve_decks(args.get("deckId"), scope, allow_all=name in ("knowledge.lookup", "knowledge.grep", "knowledge.assets"))
+        deck_ids = self._resolve_decks(
+            args.get("deckId"),
+            scope,
+            allow_all=name in ("knowledge.lookup", "knowledge.grep", "knowledge.assets", "knowledge.synthesis", "knowledge.filter_blocks"),
+        )
         if len(deck_ids) > 1:
             return {"byDeck": [{"deckId": split_scope_ref(ref)[0], **self._run_one(name, args, ref)} for ref in deck_ids]}
         return {"deckId": split_scope_ref(deck_ids[0])[0], **self._run_one(name, args, deck_ids[0])}
@@ -168,6 +175,22 @@ class KnowledgeToolbox:
             raise FileNotFoundError(f"덱이 아직 색인되지 않았습니다: {deck_id}")
         if name == "knowledge.toc":
             return reader.toc(args.get("sectionId"), max_level=int(args.get("maxLevel") or 3))
+        if name == "knowledge.synthesis":
+            return reader.synthesis()
+        if name == "knowledge.locate":
+            return reader.locate(
+                int(args.get("page") or 1),
+                args.get("bbox"),
+                source=str(args.get("source") or ""),
+            )
+        if name == "knowledge.filter_blocks":
+            return reader.filter_blocks(
+                node_ids=[str(x) for x in (args.get("nodeIds") or [])] or None,
+                section_ids=[str(x) for x in (args.get("sectionIds") or [])] or None,
+                roles=[str(x) for x in (args.get("roles") or [])] or None,
+                query=str(args.get("query") or ""),
+                limit=int(args.get("limit") or 60),
+            )
         if name == "knowledge.lookup":
             return reader.lookup(str(args.get("query") or ""))
         if name == "knowledge.grep":
