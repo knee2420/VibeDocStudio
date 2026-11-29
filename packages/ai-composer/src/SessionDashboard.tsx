@@ -1,8 +1,24 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronRight, LocateFixed, MessageSquare, RotateCcw, Square } from "lucide-react";
+import { Brain, CheckCircle2, ChevronDown, ChevronRight, Loader2, LocateFixed, MessageSquare, RotateCcw, Square } from "lucide-react";
 
 import type { SessionRegistry, SessionView } from "@vibe/ai-kernel";
 import { SESSION_STATUS_LABEL, SessionStatusDot, useSessionList, useSessionTabs } from "@vibe/ai-react";
+
+/** 백그라운드 비동기 AI 작업 (예: 지식 덱 색인) — 세션 대시보드에 함께 표시한다 */
+export interface SessionBackgroundJob {
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly status: "queued" | "running" | "done" | "error" | "cancelled";
+  /** 0..100 */
+  readonly progress?: number;
+  /** 단계 · 배치 · 카드 · 경과시간 등 한 줄 상세 */
+  readonly detail?: string;
+  /** 예: "심층 LLM" | "구조" */
+  readonly badge?: string;
+  readonly onOpen?: () => void;
+  readonly onStop?: () => void;
+}
 
 /**
  * 세션 대시보드 — 모든 세션의 현황. 내 손이 필요한 것부터.
@@ -15,6 +31,8 @@ export interface SessionDashboardProps {
   onStop(key: string): void;
   onComplete(key: string): void;
   onReopen(key: string): void;
+  /** 지식 덱 색인 등 백그라운드 비동기 AI 작업 목록 */
+  backgroundJobs?: readonly SessionBackgroundJob[];
 }
 
 interface Group {
@@ -42,13 +60,14 @@ function ago(iso: string | undefined, now: number): string {
   return `${Math.floor(s / 86400)}일 전`;
 }
 
-export function SessionDashboard({ registry, onOpen, onReveal, onStop, onComplete, onReopen }: SessionDashboardProps) {
+export function SessionDashboard({ registry, onOpen, onReveal, onStop, onComplete, onReopen, backgroundJobs = [] }: SessionDashboardProps) {
   const views = useSessionList(registry);
   const tabs = useSessionTabs(registry);
   const [now, setNow] = useState(() => Date.now());
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(GROUPS.filter((g) => g.collapsedByDefault).map((g) => [g.id, true]))
-  );
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => ({
+    ...Object.fromEntries(GROUPS.filter((g) => g.collapsedByDefault).map((g) => [g.id, true])),
+    "bg-done": true,
+  }));
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(t);
@@ -56,6 +75,14 @@ export function SessionDashboard({ registry, onOpen, onReveal, onStop, onComplet
 
   const main = views.find((v) => v.kind === "main") ?? null;
   const anchored = useMemo(() => views.filter((v) => v.kind === "anchored").sort((a, b) => b.createdAt.localeCompare(a.createdAt)), [views]);
+  const activeBgJobs = useMemo(
+    () => backgroundJobs.filter((j) => j.status === "running" || j.status === "queued" || j.status === "error"),
+    [backgroundJobs]
+  );
+  const doneBgJobs = useMemo(
+    () => backgroundJobs.filter((j) => j.status === "done" || j.status === "cancelled"),
+    [backgroundJobs]
+  );
   // 한 세션은 한 묶음에만 (앞 묶음 우선)
   const placed = new Set<string>();
   const groups = GROUPS.map((group) => ({
@@ -66,9 +93,11 @@ export function SessionDashboard({ registry, onOpen, onReveal, onStop, onComplet
       return true;
     }),
   }));
+  const runningBgCount = backgroundJobs.filter((j) => j.status === "running" || j.status === "queued").length;
   const activeCount =
     anchored.filter((v) => v.lifecycle !== "completed").length +
-    (main && main.status !== "idle" ? 1 : 0);
+    (main && main.status !== "idle" ? 1 : 0) +
+    runningBgCount;
 
   return (
     <div data-testid="session-dashboard" className="flex h-full min-h-0 flex-col text-[12px] text-[var(--obs-text-normal,#dadada)]">
@@ -100,7 +129,21 @@ export function SessionDashboard({ registry, onOpen, onReveal, onStop, onComplet
             }
           />
         )}
-        {anchored.length === 0 && (
+        {activeBgJobs.length > 0 && (
+          <div data-testid="session-group-bg-active" className="mt-1">
+            <button
+              type="button"
+              onClick={() => setCollapsed((c) => ({ ...c, "bg-active": !c["bg-active"] }))}
+              className="flex w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold text-[var(--obs-text-muted,#b3b3b3)] hover:text-slate-200"
+            >
+              {collapsed["bg-active"] ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+              지식 덱 색인
+              <span className="font-normal text-[var(--obs-text-faint,#777)]">{activeBgJobs.length}</span>
+            </button>
+            {!collapsed["bg-active"] && activeBgJobs.map((job) => <BackgroundJobRow key={job.id} job={job} />)}
+          </div>
+        )}
+        {anchored.length === 0 && backgroundJobs.length === 0 && (
           <div className="px-3 py-4 text-[11px] leading-relaxed text-[var(--obs-text-faint,#777)]">
             아웃라인 불릿 · 문서 칸 · 탐색기 파일을 고르고 <b className="text-slate-300">AI Direct</b> 로 지시를 던지면, 여기에서 진행을 볼 수 있습니다.
           </div>
@@ -154,7 +197,84 @@ export function SessionDashboard({ registry, onOpen, onReveal, onStop, onComplet
             </div>
           )
         )}
+        {doneBgJobs.length > 0 && (
+          <div data-testid="session-group-bg-done" className="mt-1">
+            <button
+              type="button"
+              onClick={() => setCollapsed((c) => ({ ...c, "bg-done": !c["bg-done"] }))}
+              className="flex w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold text-[var(--obs-text-muted,#b3b3b3)] hover:text-slate-200"
+            >
+              {collapsed["bg-done"] ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+              완료된 지식 덱
+              <span className="font-normal text-[var(--obs-text-faint,#777)]">{doneBgJobs.length}</span>
+            </button>
+            {!collapsed["bg-done"] && doneBgJobs.map((job) => <BackgroundJobRow key={job.id} job={job} />)}
+          </div>
+        )}
       </div>
+    </div>
+  );
+}
+
+function BackgroundJobRow({ job }: { job: SessionBackgroundJob }) {
+  const running = job.status === "running" || job.status === "queued";
+  const pct = Math.max(0, Math.min(100, Math.round(job.progress ?? 0)));
+  return (
+    <div
+      role={job.onOpen ? "button" : undefined}
+      tabIndex={job.onOpen ? 0 : undefined}
+      data-testid="session-bg-job"
+      data-job-id={job.id}
+      data-job-status={job.status}
+      onClick={() => job.onOpen?.()}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") job.onOpen?.();
+      }}
+      className={`group mx-1 flex items-start gap-2 rounded px-2 py-1.5 ${job.onOpen ? "cursor-pointer hover:bg-white/5" : ""}`}
+    >
+      <div className="mt-[3px] shrink-0">
+        {running ? (
+          <Loader2 className="h-3 w-3 animate-spin text-sky-400" />
+        ) : job.status === "error" ? (
+          <span className="inline-block h-2 w-2 rounded-full bg-rose-400" />
+        ) : (
+          <Brain className="h-3 w-3 text-violet-400" />
+        )}
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate font-medium text-slate-100">{job.title}</span>
+          {job.badge && (
+            <span className="shrink-0 rounded bg-violet-500/20 px-1 py-0.2 text-[9.5px] text-violet-200">
+              {job.badge}
+            </span>
+          )}
+          {running && <span className="ml-auto shrink-0 text-[10px] font-semibold tabular-nums text-sky-300">{pct}%</span>}
+        </div>
+        {running && (
+          <div className="my-1 h-1 w-full overflow-hidden rounded-full bg-white/10">
+            <div
+              className="h-full rounded-full bg-sky-400 transition-all duration-300"
+              style={{ width: `${Math.max(pct, 3)}%` }}
+            />
+          </div>
+        )}
+        {job.detail && (
+          <div className={`truncate text-[10.5px] ${job.status === "error" ? "text-rose-300" : "text-slate-300"}`} title={job.detail}>
+            {job.detail}
+          </div>
+        )}
+        <div className="truncate text-[10px] text-[var(--obs-text-faint,#8a8a8a)]" title={job.subtitle}>
+          {job.subtitle}
+        </div>
+      </div>
+      {running && job.onStop && (
+        <div className="flex shrink-0 items-center">
+          <IconButton title="색인 중지" onClick={job.onStop}>
+            <Square className="h-3 w-3 text-rose-300" />
+          </IconButton>
+        </div>
+      )}
     </div>
   );
 }

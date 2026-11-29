@@ -20,13 +20,26 @@ class AgyCardEnricher:
         self.timeout_seconds = timeout_seconds
 
     def run(self, prompt: str, schema: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
-        result = run_agy_print(prompt, executable=self.executable, model=self.model, cwd=self.sandbox_dir,
-                               schema=schema, timeout_seconds=self.timeout_seconds)
+        result = run_agy_print(
+            prompt,
+            executable=self.executable,
+            model=self.model,
+            cwd=self.sandbox_dir,
+            schema=schema,
+            effort="low",
+            timeout_seconds=self.timeout_seconds,
+        )
         meta: dict[str, Any] = {"calls": 1, **result.usage, "seconds": round(result.duration_seconds, 2)}
         if not result.ok:
             logger.warning("[knowledge] agy 보강 실패: %s", result.error[:300])
             return None, meta
         data = result.response if isinstance(result.response, (dict, list)) else parse_json_text(result.text)
+        if data is None and result.text:
+            logger.warning(
+                "[knowledge] agy 응답 JSON 파싱 실패 (len=%d, preview=%r)",
+                len(result.text),
+                result.text[:240],
+            )
         return data, meta
 
     def describe_figure(self, image_path: Path, caption: str, context: str) -> tuple[str | None, dict[str, Any]]:

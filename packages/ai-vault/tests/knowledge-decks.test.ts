@@ -6,6 +6,7 @@ import {
   createKnowledgeDeckController,
   decksForSource,
   deckOfFolder,
+  formatDeckStage,
   isKdeckPath,
   knowledgeDeckContextProvider,
   knowledgeDeckSkillAction,
@@ -124,8 +125,55 @@ describe("knowledge decks — API 경로", () => {
     await api.scan();
     await api.promote(["입찰/RFP.pdf"]);
     await api.setEnabled("d-rfp", false);
+    await api.cancelJob?.("job_123");
     assert.equal(seen[0], "GET http://x/api/knowledge/vault/v%201/decks ");
     assert.match(seen[1], /^POST http:\/\/x\/api\/knowledge\/vault\/v%201\/promote .*"sourcePaths":\["입찰\/RFP.pdf"\]/);
     assert.match(seen[2], /^POST .*\/decks\/d-rfp\/enabled \{"enabled":false\}/);
+    assert.equal(seen[3], "POST http://x/api/knowledge/jobs/job_123/cancel ");
+  });
+
+  it("실시간 진행 단계 문자열과 배치/비전 로그 스트리밍 및 중지 요청이 동작한다", async () => {
+    assert.equal(
+      formatDeckStage("enrich", { batches: 16, done: 4, cards: 16, segments: 62, elapsedSeconds: 75 }),
+      "LLM 보강 · 배치 4/16 · 카드 16/62 · 1m 15s"
+    );
+    assert.equal(formatDeckStage("vision", { visionDone: 2, visionTotal: 5, elapsedSeconds: 12 }), "그림 비전 · 2/5 · 12s");
+
+    const logs: string[] = [];
+    const cancelled: string[] = [];
+    let tick = 0;
+    const api: KnowledgeDeckApi = {
+      scan: async () => {
+        tick += 1;
+        if (tick === 1) {
+          return [{ ...RFP, status: "indexing", progress: 25, stage: "enrich", jobId: "j-1", stageDetail: { batches: 4, done: 1, cards: 4, segments: 16 }, usable: false }];
+        }
+        if (tick === 2) {
+          return [{ ...RFP, status: "indexing", progress: 50, stage: "enrich", jobId: "j-1", stageDetail: { batches: 4, done: 2, cards: 8, segments: 16 }, usable: false }];
+        }
+        return [{ ...RFP, status: "cancelled", progress: 50, stage: "cancelled", jobId: "j-1", usable: false }];
+      },
+      promote: async () => RFP,
+      setEnabled: async () => RFP,
+      reindex: async () => RFP,
+      remove: async () => undefined,
+      cancelJob: async (jobId) => {
+        cancelled.push(jobId);
+      },
+    };
+    const ctl = createKnowledgeDeckController({
+      api,
+      pushLog: (_level, msg) => logs.push(msg),
+      setTimer: () => 0,
+      clearTimer: () => undefined,
+    });
+    await ctl.refresh();
+    await ctl.refresh();
+    await ctl.cancel("d-rfp");
+    assert.deepEqual(cancelled, ["j-1"]);
+    assert.ok(logs.some((m) => m.includes("배치 1/4")));
+    assert.ok(logs.some((m) => m.includes("배치 2/4")));
+    assert.ok(logs.some((m) => m.includes("취소됨")));
+    ctl.dispose();
   });
 });

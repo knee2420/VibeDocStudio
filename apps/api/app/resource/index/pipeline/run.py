@@ -235,7 +235,7 @@ def run_index(
         "buildSeconds": round(time.monotonic() - started, 2),
         "usage": usage,
     }
-    report("write", 0.96, stats)
+    report("write", 0.94, stats)
     with tracer.span("write") as bag:
         write_deck(
             deck_dir,
@@ -246,6 +246,8 @@ def run_index(
             enricher=enricher if spec.depth == "enriched" else None,
             cache=cache,
             language=spec.language,
+            progress=report,
+            cancel=cancel,
         )
         bag["metrics"] = {
             "croppedFigures": stats.get("croppedFigures", 0),
@@ -325,7 +327,9 @@ def _enrich(
             # 실패한 배치의 조각도 결정적 카드로 끝나므로 "처리됨"으로 센다
             files.advance(futures[fut])
             report("enrich", 0.1 + 0.78 * done / total,
-                   {"batches": len(groups), "done": done, "cards": len(results), "files": files.snapshot()})
+                   {"batches": len(groups), "done": done, "cards": len(results),
+                    "segments": len(segments), "failedBatches": usage["failedBatches"],
+                    "files": files.snapshot()})
             if cancel.is_set():
                 for f in futures:
                     f.cancel()

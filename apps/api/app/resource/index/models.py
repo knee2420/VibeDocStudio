@@ -116,6 +116,7 @@ class KnowledgeDeck:
     status: DeckStatus = "queued"
     progress: int = 0
     stage: str = ""
+    stage_detail: dict[str, Any] = field(default_factory=dict)
     depth: str = "structural"
     job_id: str = ""
     error: str = ""
@@ -155,6 +156,7 @@ class KnowledgeDeck:
             "status": self.status,
             "progress": self.progress,
             "stage": self.stage,
+            **({"stageDetail": self.stage_detail} if self.stage_detail else {}),
             "depth": self.depth,
             "jobId": self.job_id,
             "error": self.error,
@@ -185,6 +187,7 @@ class KnowledgeDeck:
             status=data.get("status", "ready"),
             progress=int(data.get("progress", 100) or 0),
             stage=data.get("stage", ""),
+            stage_detail=dict(data.get("stageDetail") or {}),
             depth=data.get("depth", "structural"),
             job_id=data.get("jobId", ""),
             error=data.get("error", ""),

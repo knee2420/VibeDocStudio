@@ -118,6 +118,8 @@ def write_deck(
     enricher: Any = None,
     cache: Any = None,
     language: str = "ko",
+    progress: Any = None,
+    cancel: Any = None,
 ) -> None:
     """빌드 결과를 임시 폴더에 다 쓴 뒤 한 번에 바꿔 끼운다 (읽는 쪽이 반쯤 쓴 덱을 보지 않게)."""
     staging = deck_dir.with_name(deck_dir.name + ".building")
@@ -137,6 +139,8 @@ def write_deck(
         cache=cache,
         language=language,
         tracer=tracer,
+        progress=progress,
+        cancel=cancel,
     )
     if fig_stats.get("visionFilled") and isinstance(manifest.get("stats"), dict):
         manifest["stats"]["visionSummarizedFigures"] = fig_stats["visionFilled"]

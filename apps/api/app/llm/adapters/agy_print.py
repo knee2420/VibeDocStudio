@@ -136,23 +136,62 @@ def run_agy_print(
 
 
 def parse_json_text(text: str) -> Any:
-    """모델이 코드펜스 · 머리말을 붙여도 첫 JSON 객체를 꺼낸다."""
+    """모델이 코드펜스 · 머리말을 붙여도 첫 JSON 객체를 꺼낸다. 잘린 JSON 배열에서는 완성된 객체만 회수한다."""
     if not text:
         return None
     body = text.strip()
     if body.startswith("```"):
         body = body.split("\n", 1)[1] if "\n" in body else ""
-        body = body.rsplit("```", 1)[0]
+        body = body.rsplit("```", 1)[0].strip()
     try:
         return json.loads(body)
     except ValueError:
         pass
-    # 머리말 · 꼬리말이 붙은 경우: 바깥 괄호 쌍(객체 또는 배열)을 찾아 다시 읽는다
-    for open_ch, close_ch in (("[", "]"), ("{", "}")):
-        start, end = body.find(open_ch), body.rfind(close_ch)
-        if start >= 0 and end > start:
+
+    # 바깥쪽 첫 등장 괄호 순서대로 파싱 시도 (`{"cards": [...]}` 가 `[...]` 보다 먼저 나오면 객체 우선)
+    pairs = sorted(
+        (("{", "}", body.find("{")), ("[", "]", body.find("["))),
+        key=lambda x: x[2] if x[2] >= 0 else 10**9,
+    )
+    for open_ch, close_ch, start in pairs:
+        if start < 0:
+            continue
+        end = body.rfind(close_ch)
+        if end > start:
             try:
                 return json.loads(body[start:end + 1])
             except ValueError:
                 continue
+
+    # 출력이 토큰 한도로 중간에 잘린 경우: 완성된 `{"segmentId": ...}` 카드 객체만 부분 회수
+    recovered = recover_partial_json_objects(body, required_key="segmentId")
+    if recovered:
+        return {"cards": recovered}
     return None
+
+
+def recover_partial_json_objects(text: str, *, required_key: str = "segmentId") -> list[dict[str, Any]]:
+    """잘린 JSON 문자열 안에서 문법적으로 완결된 JSON 객체들만 `raw_decode` 로 회수한다."""
+    decoder = json.JSONDecoder()
+    out: list[dict[str, Any]] = []
+    idx = 0
+    n = len(text)
+    marker = f'"{required_key}"'
+    while idx < n:
+        hit = text.find(marker, idx)
+        if hit < 0:
+            break
+        brace = text.rfind("{", idx, hit)
+        if brace < 0:
+            idx = hit + len(marker)
+            continue
+        try:
+            obj, end = decoder.raw_decode(text, brace)
+            if isinstance(obj, dict) and required_key in obj:
+                out.append(obj)
+                idx = end
+                continue
+        except ValueError:
+            pass
+        idx = hit + len(marker)
+    return out

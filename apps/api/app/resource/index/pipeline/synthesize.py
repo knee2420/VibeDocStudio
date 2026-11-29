@@ -677,9 +677,14 @@ def enrich_figure_summaries(
     cache: Optional[EnrichmentCache] = None,
     language: str = "ko",
     tracer: Optional[PipelineTracer] = None,
-    max_vision_calls: int = 30,
+    max_vision_calls: int = 24,
+    max_workers: int = 4,
+    progress: Optional[Any] = None,
+    cancel: Optional[Any] = None,
 ) -> dict[str, int]:
-    """그림 자산에 결정적 주변 문맥 시각 요약 + (선택) 멀티모달 비전 요약을 채운다."""
+    """그림 자산에 결정적 주변 문맥 시각 요약 + (선택) 병렬 멀티모달 비전 요약을 채운다."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
     blocks_by_page: dict[int, list[DocBlock]] = defaultdict(list)
     for b in build.blocks:
         if b.page is not None:
@@ -689,10 +694,11 @@ def enrich_figure_summaries(
     det_filled = 0
     vision_filled = 0
     vision_cache_hits = 0
+    vision_skipped_small = 0
     has_vision = enricher is not None and callable(getattr(enricher, "describe_figure", None))
 
-    # KEYPOINT/사례가 있는 페이지의 그림을 우선 비전 분석
     figures = [a for a in build.assets if a.kind == "figure"]
+    vision_queue: list[tuple[Any, Path, str, str]] = []
 
     for asset in figures:
         pno = asset.anchor.page
@@ -714,30 +720,67 @@ def enrich_figure_summaries(
             asset.visual_summary = " / ".join(context_bits)[:320]
             det_filled += 1
 
-        if has_vision and asset.crop_path and vision_filled < max_vision_calls:
-            crop_file = staging_dir / asset.crop_path
-            if not crop_file.is_file():
-                continue
-            img_sha = hashlib.sha1(crop_file.read_bytes()).hexdigest()
-            vkey = hashlib.sha1(
-                f"figvision|{CARD_RULES_VERSION}|{getattr(enricher, 'model', 'default')}|{language}|{img_sha}".encode("utf-8")
-            ).hexdigest()
-            cached = cache.get(vkey) if cache is not None else None
-            if isinstance(cached, dict) and isinstance(cached.get("visualSummary"), str):
-                asset.visual_summary = cached["visualSummary"]
-                vision_cache_hits += 1
-                continue
-            try:
-                vis_text, _ = enricher.describe_figure(crop_file, asset.caption, " | ".join(context_bits))  # type: ignore[attr-defined]
-                if isinstance(vis_text, str) and vis_text.strip():
-                    asset.visual_summary = vis_text.strip()[:400]
-                    if cache is not None:
-                        cache.put(vkey, {"visualSummary": asset.visual_summary})
-                    vision_filled += 1
-            except Exception as exc:
-                logger.warning("[knowledge] 그림 비전 요약 스킵(%s): %s", asset.asset_id, exc)
+        if not (has_vision and asset.crop_path):
+            continue
+        crop_file = staging_dir / asset.crop_path
+        if not crop_file.is_file():
+            continue
 
-    stats = {"deterministicFilled": det_filled, "visionFilled": vision_filled, "visionCacheHits": vision_cache_hits}
+        # 작은 장식 아이콘/로고(폭·높이 110 미만 또는 면적 22,000 미만)는 비전 LLM 호출을 건너뛴다
+        if asset.bbox is not None:
+            bh = max(0, asset.bbox[2] - asset.bbox[0])
+            bw = max(0, asset.bbox[3] - asset.bbox[1])
+            if min(bw, bh) < 90 or (bw * bh) < 12000:
+                vision_skipped_small += 1
+                continue
+
+        img_sha = hashlib.sha1(crop_file.read_bytes()).hexdigest()
+        vkey = hashlib.sha1(
+            f"figvision|{CARD_RULES_VERSION}|{getattr(enricher, 'model', 'default')}|{language}|{img_sha}".encode("utf-8")
+        ).hexdigest()
+        cached = cache.get(vkey) if cache is not None else None
+        if isinstance(cached, dict) and isinstance(cached.get("visualSummary"), str):
+            asset.visual_summary = cached["visualSummary"]
+            vision_cache_hits += 1
+            continue
+        if len(vision_queue) < max_vision_calls:
+            vision_queue.append((asset, crop_file, vkey, " | ".join(context_bits)))
+
+    if vision_queue and has_vision:
+        total_vis = len(vision_queue)
+        done_vis = 0
+        if callable(progress):
+            progress("vision", 0.94, {"visionDone": 0, "visionTotal": total_vis})
+
+        def _work(item: tuple[Any, Path, str, str]) -> tuple[Any, str, Optional[str]]:
+            asset_obj, cfile, key, ctx = item
+            if cancel is not None and cancel.is_set():
+                return asset_obj, key, None
+            vis_text, _ = enricher.describe_figure(cfile, asset_obj.caption, ctx)  # type: ignore[attr-defined]
+            return asset_obj, key, (vis_text.strip()[:400] if isinstance(vis_text, str) and vis_text.strip() else None)
+
+        with ThreadPoolExecutor(max_workers=max(1, min(max_workers, total_vis)), thread_name_prefix="kdeck-vision") as pool:
+            futs = [pool.submit(_work, item) for item in vision_queue]
+            for fut in as_completed(futs):
+                done_vis += 1
+                try:
+                    asset_obj, key, summary = fut.result()
+                    if summary:
+                        asset_obj.visual_summary = summary
+                        if cache is not None:
+                            cache.put(key, {"visualSummary": summary})
+                        vision_filled += 1
+                except Exception as exc:
+                    logger.warning("[knowledge] 그림 비전 요약 스킵: %s", exc)
+                if callable(progress):
+                    progress("vision", 0.94 + 0.04 * (done_vis / total_vis), {"visionDone": done_vis, "visionTotal": total_vis})
+
+    stats = {
+        "deterministicFilled": det_filled,
+        "visionFilled": vision_filled,
+        "visionCacheHits": vision_cache_hits,
+        "visionSkippedSmall": vision_skipped_small,
+    }
     if tracer is not None:
         tracer.record("vision", "figures_summarized", metrics=stats)
     return stats

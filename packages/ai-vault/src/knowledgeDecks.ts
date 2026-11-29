@@ -19,6 +19,20 @@ export interface VaultDeckSource {
   readonly changed: boolean;
 }
 
+export interface VaultDeckStageDetail {
+  readonly batches?: number;
+  readonly done?: number;
+  readonly cards?: number;
+  readonly segments?: number;
+  readonly cached?: number;
+  readonly failedBatches?: number;
+  readonly visionDone?: number;
+  readonly visionTotal?: number;
+  readonly sections?: number;
+  readonly fileCount?: number;
+  readonly elapsedSeconds?: number;
+}
+
 export interface VaultDeckView {
   readonly id: string;
   readonly title: string;
@@ -28,6 +42,7 @@ export interface VaultDeckView {
   readonly status: string;
   readonly progress: number;
   readonly stage?: string;
+  readonly stageDetail?: VaultDeckStageDetail;
   readonly depth: string;
   readonly isChecked: boolean;
   readonly usable: boolean;
@@ -61,6 +76,7 @@ export interface KnowledgeDeckApi {
   setEnabled(deckId: string, enabled: boolean): Promise<VaultDeckView>;
   reindex(deckId: string, opts?: { depth?: "structural" | "enriched" }): Promise<VaultDeckView>;
   remove(deckId: string): Promise<void>;
+  cancelJob?(jobId: string): Promise<void>;
 }
 
 export function createKnowledgeDeckApi(opts: {
@@ -68,7 +84,8 @@ export function createKnowledgeDeckApi(opts: {
   readonly vaultId: string;
   readonly fetchFn?: typeof fetch;
 }): KnowledgeDeckApi {
-  const base = `${(opts.apiBaseUrl ?? "").replace(/\/$/, "")}/api/knowledge/vault/${encodeURIComponent(opts.vaultId)}`;
+  const apiRoot = `${(opts.apiBaseUrl ?? "").replace(/\/$/, "")}/api/knowledge`;
+  const base = `${apiRoot}/vault/${encodeURIComponent(opts.vaultId)}`;
   const doFetch = opts.fetchFn ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
   const call = async <T>(path: string, init?: RequestInit): Promise<T> => {
     const res = await doFetch(`${base}${path}`, {
@@ -99,6 +116,16 @@ export function createKnowledgeDeckApi(opts: {
       ).deck,
     remove: async (deckId) => {
       await call(`/decks/${encodeURIComponent(deckId)}`, { method: "DELETE" });
+    },
+    cancelJob: async (jobId) => {
+      const res = await doFetch(`${apiRoot}/jobs/${encodeURIComponent(jobId)}/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        throw new Error(String(body.detail ?? body.message ?? `지식 덱 취소 오류 ${res.status}`));
+      }
     },
   };
 }
@@ -153,6 +180,58 @@ export function pickSkillDecks(
   return { decks: usable.slice(0, limit), matched: false };
 }
 
+export const DECK_STAGE_LABELS: Record<string, string> = {
+  start: "준비",
+  queued: "대기 중",
+  ingest: "수집·계층",
+  segment: "조각 분할",
+  enrich: "LLM 보강",
+  assemble: "덱 조립",
+  synthesize: "전체 종합",
+  quality: "품질 검증",
+  vision: "그림 비전",
+  write: "산출물 저장",
+  done: "완료",
+  cancelled: "취소됨",
+  failed: "실패",
+};
+
+function formatElapsed(seconds: number | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 1) return "";
+  const s = Math.round(seconds);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return rem ? `${m}m ${rem}s` : `${m}m`;
+}
+
+/** 색인 단계와 실시간 카운터(배치·카드·비전·경과시간)를 한 줄로 요약한다. */
+export function formatDeckStage(stage?: string, detail?: VaultDeckStageDetail): string {
+  const label = stage ? DECK_STAGE_LABELS[stage] ?? stage : "색인 중";
+  if (!detail) return label;
+  const parts: string[] = [label];
+  if (stage === "enrich" && detail.batches != null) {
+    parts.push(`배치 ${detail.done ?? 0}/${detail.batches}`);
+    if (detail.cards != null) {
+      parts.push(detail.segments != null ? `카드 ${detail.cards}/${detail.segments}` : `카드 ${detail.cards}`);
+    }
+    if (detail.failedBatches && detail.failedBatches > 0) {
+      parts.push(`실패 ${detail.failedBatches}`);
+    }
+  } else if (stage === "vision" && detail.visionTotal != null) {
+    parts.push(`${detail.visionDone ?? 0}/${detail.visionTotal}`);
+  } else if (stage === "ingest" && detail.fileCount != null) {
+    parts.push(`파일 ${detail.fileCount}`);
+  } else if (stage === "segment" && detail.segments != null) {
+    parts.push(`${detail.segments}조각`);
+  } else if (stage === "synthesize" && detail.sections != null) {
+    parts.push(`${detail.sections}섹션`);
+  }
+  const elapsed = formatElapsed(detail.elapsedSeconds);
+  if (elapsed) parts.push(elapsed);
+  return parts.join(" · ");
+}
+
 export function deckSummary(deck: VaultDeckView): string {
   const st = deck.stat ?? {};
   return `${st.sectionsCount ?? 0}섹션 · ${st.cardsCount ?? 0}카드 · 표 ${st.tablesCount ?? 0} · 그림 ${st.figuresCount ?? 0}`;
@@ -188,6 +267,7 @@ export interface KnowledgeDeckController {
   promote(paths: readonly string[], opts?: { title?: string; depth?: "structural" | "enriched" }): Promise<VaultDeckView | null>;
   setEnabled(deckId: string, enabled: boolean): Promise<void>;
   reindex(deckId: string, opts?: { depth?: "structural" | "enriched" }): Promise<void>;
+  cancel(deckId: string): Promise<void>;
   remove(deckId: string): Promise<void>;
   setSkill(on: boolean): void;
   exclude(deckId: string, excluded?: boolean): void;
@@ -216,6 +296,7 @@ export function createKnowledgeDeckController(opts: {
   const clearTimer = opts.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
   let timer: unknown = null;
   let disposed = false;
+  const lastProgressSig = new Map<string, string>();
 
   const indexing = (decks: readonly VaultDeckView[]) => decks.some((d) => d.status === "queued" || d.status === "indexing");
   const schedule = () => {
@@ -238,8 +319,21 @@ export function createKnowledgeDeckController(opts: {
       if (disposed) return;
       for (const d of decks) {
         const prev = prevById.get(d.id);
-        if (prev && (prev.status === "queued" || prev.status === "indexing")) {
-          if (d.status === "ready") {
+        const isRunning = d.status === "queued" || d.status === "indexing";
+        if (isRunning && d.stage) {
+          const det = d.stageDetail;
+          const sig = `${d.stage}|${det?.done ?? ""}|${det?.batches ?? ""}|${det?.visionDone ?? ""}|${det?.visionTotal ?? ""}`;
+          if (sig !== lastProgressSig.get(d.id)) {
+            lastProgressSig.set(d.id, sig);
+            log("info", `지식 덱 색인 [${d.progress ?? 0}%] ${d.title} — ${formatDeckStage(d.stage, det)}`);
+          }
+        } else {
+          lastProgressSig.delete(d.id);
+        }
+        if (prev && (prev.status === "queued" || prev.status === "indexing") && !isRunning) {
+          if (d.stage === "cancelled" || d.status === "cancelled") {
+            log("warn", `지식 덱 색인 취소됨: ${d.title}`);
+          } else if (d.status === "ready") {
             log("ok", `지식 덱 색인 완료: ${d.title} (${deckSummary(d)})`);
           } else if (d.status === "error" || d.status === "failed") {
             log("warn", `지식 덱 색인 실패: ${d.title}${d.error ? ` — ${d.error}` : ""}`);
@@ -283,6 +377,17 @@ export function createKnowledgeDeckController(opts: {
         log("info", `지식 덱 재색인 시작 (${o?.depth === "enriched" ? "심층 LLM" : "구조"})`);
       } catch (err) {
         log("warn", `재색인 실패: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    async cancel(deckId) {
+      const deck = store.getState().decks.find((d) => d.id === deckId);
+      if (!deck?.jobId || !opts.api.cancelJob) return;
+      try {
+        await opts.api.cancelJob(deck.jobId);
+        log("info", `지식 덱 색인 중지 요청: ${deck.title}`);
+        await refresh();
+      } catch (err) {
+        log("warn", `지식 덱 중지 실패: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
     async remove(deckId) {

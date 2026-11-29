@@ -29,7 +29,7 @@ import {
   X,
   ListChecks,
 } from "lucide-react";
-import { SessionDashboard } from "@vibe/ai-composer";
+import { SessionDashboard, type SessionBackgroundJob } from "@vibe/ai-composer";
 import { anchorLabel } from "@vibe/ai-kernel";
 import {
   createEmptyRefDocument,
@@ -63,6 +63,8 @@ import {
 import {
   buildVisualMarkContextRef,
   createV2AiWorkspace,
+  deckSummary,
+  formatDeckStage,
   vaultPathContext,
   type V2AiWorkspace,
 } from "@vibe/ai-vault";
@@ -636,9 +638,54 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
       }),
     [runtime]
   );
+  // 볼트 지식 덱 상태 — 탐색기 배지 · 세션 대시보드 · 좌측 리본 카운터가 함께 구독한다
+  const deckList = useStore(ai.decks.store, (st) => st.decks);
   const sessionActivity = useSessionActivity(ai);
-  const attentionCount = sessionActivity.attention;
-  const activeRuns = sessionActivity.running + sessionActivity.queued;
+  const deckRunningCount = deckList.filter((d) => d.status === "indexing").length;
+  const deckQueuedCount = deckList.filter((d) => d.status === "queued").length;
+  const deckErrorCount = deckList.filter((d) => d.status === "failed" || d.status === "error").length;
+  const totalRunning = sessionActivity.running + deckRunningCount;
+  const totalQueued = sessionActivity.queued + deckQueuedCount;
+  const attentionCount = sessionActivity.attention + deckErrorCount;
+  const activeRuns = totalRunning + totalQueued;
+  const deckBackgroundJobs = useMemo<SessionBackgroundJob[]>(
+    () =>
+      deckList.map((d) => {
+        const isIndexing = d.status === "indexing";
+        const isQueued = d.status === "queued";
+        const isError = d.status === "failed" || d.status === "error";
+        const isCancelled = d.status === "cancelled" || d.stage === "cancelled";
+        const status: SessionBackgroundJob["status"] = isIndexing
+          ? "running"
+          : isQueued
+            ? "queued"
+            : isError
+              ? "error"
+              : isCancelled
+                ? "cancelled"
+                : "done";
+        const sourcePath = d.sourceVaultPaths[0] ?? "";
+        return {
+          id: `deck:${d.id}`,
+          title: d.title,
+          subtitle: sourcePath || d.vaultDir,
+          status,
+          progress: d.progress,
+          badge: d.depth === "enriched" ? "심층 LLM" : "구조",
+          detail:
+            isIndexing || isQueued
+              ? formatDeckStage(d.stage, d.stageDetail)
+              : isError
+                ? d.error || "색인 실패"
+                : isCancelled
+                  ? "사용자가 중지함"
+                  : deckSummary(d),
+          onOpen: sourcePath ? () => runtime.openVaultFile(sourcePath, "current") : undefined,
+          onStop: (isIndexing || isQueued) && d.jobId ? () => void ai.decks.cancel(d.id) : undefined,
+        };
+      }),
+    [deckList, ai.decks, runtime]
+  );
   // 세션을 앞으로 가져오면(선택 옆 표시 · 알림 · 대시보드) Composer 를 보이고 AI 탭으로
   useEffect(() => {
     let last = ai.sessions.getTabState().foreground;
@@ -1059,8 +1106,6 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
     ],
     [openImportReferenceModal, runtime, ai]
   );
-  // 볼트 지식 덱 상태 — 탐색기 배지(원본 · 덱 폴더)가 따라 그린다
-  const deckList = useStore(ai.decks.store, (st) => st.decks);
 
   // Global IDE keyboard shortcuts
   useEffect(() => {
@@ -1497,7 +1542,7 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
                   setLeftView("sessions");
                 }
               }}
-              title={`AI 세션 현황${activeRuns ? ` · 진행 ${sessionActivity.running}${sessionActivity.queued ? ` · 대기 ${sessionActivity.queued}` : ""}` : ""}${attentionCount ? ` · 확인 필요 ${attentionCount}` : ""}`}
+              title={`AI 세션 현황${activeRuns ? ` · 진행 ${totalRunning}${totalQueued ? ` · 대기 ${totalQueued}` : ""}` : ""}${attentionCount ? ` · 확인 필요 ${attentionCount}` : ""}`}
               aria-label="Toggle AI Sessions Dashboard"
               className="relative flex h-8 w-8 items-center justify-center rounded-[5px] hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
               style={{
@@ -1611,6 +1656,7 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
                 <div className="min-h-0 flex-1 overflow-hidden">
                   <SessionDashboard
                     registry={ai.sessions}
+                    backgroundJobs={deckBackgroundJobs}
                     onOpen={openSession}
                     onReveal={ai.revealAnchor}
                     onStop={(key) => ai.sessions.stop(key)}

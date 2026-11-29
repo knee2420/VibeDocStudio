@@ -166,3 +166,41 @@ def test_enriched_synthesis_vision_caching_and_bbox_grounding(tmp_path: Path):
         cache=cache,
     )
     assert (enricher.card_calls, enricher.synth_calls, enricher.vision_calls) == calls_before
+
+
+def test_partial_json_recovery_and_stage_detail_roundtrip():
+    from app.llm.adapters.agy_print import parse_json_text, recover_partial_json_objects
+    from app.resource.index.models import KnowledgeDeck
+
+    truncated = (
+        '{"cards": ['
+        '{"segmentId": "seg_001", "title": "1장 개요", "summary": "요약1", "elements": [{"name": "핵심", "detail": "내용"}]}, '
+        '{"segmentId": "seg_002", "title": "2장 요구사항", "summary": "요약2", "elements": []}, '
+        '{"segmentId": "seg_003", "title": "3장 잘린 카드", "summary": "잘림'
+    )
+    recovered = recover_partial_json_objects(truncated, required_key="segmentId")
+    assert [c["segmentId"] for c in recovered] == ["seg_001", "seg_002"]
+
+    # parse_json_text 가 잘린 cards JSON 도 자동으로 구출해야 한다
+    parsed = parse_json_text(truncated)
+    assert isinstance(parsed, dict)
+    assert [c["segmentId"] for c in parsed["cards"]] == ["seg_001", "seg_002"]
+
+    deck = KnowledgeDeck(
+        id="dk_live",
+        project_id="p1",
+        title="테스트 덱",
+        status="indexing",
+        progress=55,
+        stage="enrich",
+        stage_detail={"batches": 16, "done": 9, "cards": 36, "segments": 62, "elapsedSeconds": 42.3},
+    )
+    d = deck.to_dict()
+    assert d["stageDetail"]["done"] == 9
+    restored = KnowledgeDeck.from_dict(d)
+    assert restored.stage_detail["cards"] == 36
+    assert restored.stage_detail["elapsedSeconds"] == 42.3
+
+    # 완료 시 stage_detail 이 비어 있으면 직렬화에서 생략된다
+    deck.stage_detail = {}
+    assert "stageDetail" not in deck.to_dict()
