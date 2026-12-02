@@ -58,8 +58,8 @@ export const ResourceNodeToolbox: React.FC<ResourceNodeToolboxProps> = ({
     e.stopPropagation();
     const isRoot = isDirectory;
     const msg = isRoot
-      ? `[${item.title}] 루트 폴더를 프로젝트 리소스에서 연결 해제하시겠습니까?\n\n※ 로컬 디스크의 원본 파일은 전혀 삭제되지 않고 안전하게 유지됩니다.`
-      : `[${item.title}] 리소스를 프로젝트에서 연결 해제하시겠습니까?\n\n※ 로컬 원본 파일은 삭제되지 않습니다.`;
+      ? `[${item.title}] 루트 폴더를 자료함에서 연결 해제하시겠습니까?\n\n※ 로컬 디스크의 원본 파일은 전혀 삭제되지 않고 안전하게 유지됩니다.`
+      : `[${item.title}] 자료를 프로젝트에서 연결 해제하시겠습니까?\n\n※ 로컬 원본 파일은 삭제되지 않습니다.`;
     if (window.confirm(msg)) {
       onDecouple?.(item);
     }
@@ -93,7 +93,7 @@ export const ResourceNodeToolbox: React.FC<ResourceNodeToolboxProps> = ({
             type="button"
             onClick={handleDecoupleClick}
             className="p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 hidden group-hover:flex items-center justify-center transition-all cursor-pointer"
-            title={isDirectory ? "루트 폴더 연결 해제 (로컬 원본 파일 보존)" : "리소스 연결 해제 (로컬 원본 보존)"}
+            title={isDirectory ? "루트 폴더 연결 해제 (로컬 원본 파일 보존)" : "자료 연결 해제 (로컬 원본 보존)"}
           >
             <Link2Off className="w-3.5 h-3.5" />
           </button>

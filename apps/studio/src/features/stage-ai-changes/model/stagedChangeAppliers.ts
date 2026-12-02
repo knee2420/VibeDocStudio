@@ -96,7 +96,7 @@ const applyVariables: Applier<StagedVariablesChange> = async (change) => {
   updateTargetDoc(change, (doc) => ({ ...doc, variables: { ...doc.variables, ...change.payload.variables } }), [], keys);
 };
 
-const APPLIERS: { [K in StagedTargetKind]: Applier<Extract<StagedAiChange, { targetKind: K }>> } = {
+const APPLIERS: Partial<{ [K in StagedTargetKind]: Applier<Extract<StagedAiChange, { targetKind: K }>> }> = {
   "outline-node": applyOutlineNode,
   "template-block": applyTemplateBlock,
   "slot-html": applySlotHtml,
@@ -105,6 +105,6 @@ const APPLIERS: { [K in StagedTargetKind]: Applier<Extract<StagedAiChange, { tar
 };
 
 export function applyStagedChange(change: StagedAiChange): Promise<void> {
-  const apply = APPLIERS[change.targetKind] as Applier<StagedAiChange>;
-  return apply(change);
+  const apply = APPLIERS[change.targetKind] as Applier<StagedAiChange> | undefined;
+  return apply ? apply(change) : Promise.resolve();
 }

@@ -1,8 +1,8 @@
 import React from "react";
-import { ChevronLeft } from "lucide-react";
 
 import { selectActiveDocument, useStudioDocumentStore } from "@/entities/vdoc-document";
-import { SIDEBAR_WIDTH, useWorkspaceLayoutStore, type LeftPanelTab } from "@/entities/workspace-layout";
+import { SIDEBAR_WIDTH, useWorkspaceLayoutStore } from "@/entities/workspace-layout";
+import { usePlaygroundDocIds } from "@/features/playground";
 import { useOutlineSelector } from "@/features/zoom-hierarchy";
 import { useDragResize } from "@/shared/lib";
 import { CollapsedPanelRail } from "@/shared/ui";
@@ -10,18 +10,11 @@ import { ReferenceManagerWidget } from "@/widgets/vdoc-page-canvas";
 
 import { FigmaAssetsSidebarPanel } from "./FigmaAssetsSidebarPanel";
 import { OutlineExplorer } from "./OutlineExplorer";
+import { PlaygroundOpenNotice, PlaygroundSidebarPanel } from "./PlaygroundSidebarPanel";
 import { SourceControlSidebarPanel } from "./SourceControlSidebarPanel";
-import { TemplateHubSidebarPanel } from "./TemplateHubSidebarPanel";
-
-const TABS: ReadonlyArray<{ id: LeftPanelTab; label: string; testId: string }> = [
-  { id: "outliner", label: "Layers", testId: "figma-tab-layers" },
-  { id: "assets", label: "Assets", testId: "figma-tab-assets" },
-  { id: "reference-manager", label: "Reference", testId: "figma-tab-reference" },
-];
 
 /**
- * 좌측 사이드바: 활성 도구 탭에 따라 탐색기(Layers · Assets · Reference) · 변경안 검토 · 템플릿 허브를 보여준다.
- * 탐색기 탭은 레이아웃 스토어(`leftPanelTab`)가 정한다 — AI Composer 의 참조 칩 · 핀 이동이 `reference-manager` 로 연다.
+ * 좌측 사이드바: 최좌측 액티비티 바 탭(Layers · Source Control · Assets · Reference · Playground)에 따라 패널을 전환한다.
  */
 export const OutlinePreviewSidebar: React.FC = () => {
   // 문서 객체를 구독하면 타이핑마다 사이드바 전체가 다시 그려진다. ID 만 본다.
@@ -32,11 +25,9 @@ export const OutlinePreviewSidebar: React.FC = () => {
   const setSidebarWidth = useWorkspaceLayoutStore((s) => s.setSidebarWidth);
   const resetSidebarWidth = useWorkspaceLayoutStore((s) => s.resetSidebarWidth);
   const activeActivityTab = useWorkspaceLayoutStore((s) => s.activeActivityTab);
-  const storedTab = useWorkspaceLayoutStore((s) => s.leftPanelTab);
-  const setLeftPanelTab = useWorkspaceLayoutStore((s) => s.setLeftPanelTab);
-  const refPlacement = useWorkspaceLayoutStore((s) => s.refPlacement);
   const { onResizeStart } = useDragResize({ axis: "x", size: sidebarWidth, onResize: setSidebarWidth });
   const visibleNodeCount = useOutlineSelector((p) => p.visibleNodes.length);
+  const playgroundDocIds = usePlaygroundDocIds();
 
   if (!activeDocId) return null;
 
@@ -53,10 +44,6 @@ export const OutlinePreviewSidebar: React.FC = () => {
     );
   }
 
-  // 레퍼런스를 에디터 스플릿으로 띄운 동안에는 탭을 숨기므로 레이어로 돌아간다.
-  const tabs = refPlacement === "split" ? TABS.filter((t) => t.id !== "reference-manager") : TABS;
-  const activeTab = tabs.some((t) => t.id === storedTab) ? storedTab : "outliner";
-
   return (
     <aside
       data-testid="project-outliner-sidebar"
@@ -68,51 +55,22 @@ export const OutlinePreviewSidebar: React.FC = () => {
         onMouseDown={onResizeStart}
         onDoubleClick={resetSidebarWidth}
         title={`드래그하여 너비 조절 · 더블클릭 시 기본 너비(${SIDEBAR_WIDTH.default}px) 복원`}
-        className="absolute right-0 top-0 bottom-0 w-1.5 hover:w-2 cursor-col-resize hover:bg-[#0d99ff]/30 active:bg-[#0d99ff]/50 transition-all z-30"
+        className="absolute right-0 top-0 bottom-0 w-1.5 hover:w-2 cursor-col-resize hover:bg-[var(--vds-accent)]/30 active:bg-[var(--vds-accent)]/50 transition-all z-30"
       />
 
       {activeActivityTab === "source-control" ? (
         <SourceControlSidebarPanel />
-      ) : activeActivityTab === "template-hub" ? (
-        <TemplateHubSidebarPanel />
+      ) : activeActivityTab === "playground" ? (
+        <PlaygroundSidebarPanel />
+      ) : activeActivityTab === "assets" ? (
+        <FigmaAssetsSidebarPanel />
+      ) : activeActivityTab === "reference" ? (
+        <ReferenceManagerWidget isSplit={false} />
+      ) : activeDocId && playgroundDocIds.has(activeDocId) ? (
+        // 파일 트리(Layers)는 프로젝트 자리 — 플레이그라운드 초안의 트리는 플레이그라운드 탭에서 본다
+        <PlaygroundOpenNotice />
       ) : (
-        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          <div className="h-10 pl-2 pr-2 border-b border-[var(--fig-border)] flex items-center justify-between shrink-0">
-            <div role="tablist" className="flex items-center">
-              {tabs.map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === tab.id}
-                  data-testid={tab.testId}
-                  onClick={() => setLeftPanelTab(tab.id)}
-                  className="fig-tab"
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              data-testid="collapse-left-sidebar-btn"
-              onClick={() => setLeftSidebarOpen(false)}
-              className="fig-icon-btn"
-              title="좌측 패널 접기"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {activeTab === "outliner" ? (
-            <OutlineExplorer activeDocId={activeDocId} />
-          ) : activeTab === "assets" ? (
-            <FigmaAssetsSidebarPanel />
-          ) : (
-            <ReferenceManagerWidget isSplit={false} />
-          )}
-        </div>
+        <OutlineExplorer activeDocId={activeDocId} />
       )}
     </aside>
   );

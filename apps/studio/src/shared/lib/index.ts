@@ -11,3 +11,5 @@ export { errorMessage } from "./errors";
 export { htmlToPlain } from "./plainText";
 export { clipText } from "./text";
 export { runWhenIdle } from "./idle";
+export { changeSnippet, diffParagraphs, diffWords, htmlToDocLines, paraStat, sumStats } from "./docDiff";
+export type { CharStat, ParaDiff, WordSeg } from "./docDiff";

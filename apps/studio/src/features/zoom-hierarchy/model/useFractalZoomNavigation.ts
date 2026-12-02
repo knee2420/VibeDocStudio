@@ -1,10 +1,8 @@
 import { useEffect, useSyncExternalStore } from "react";
 
 import {
-  buildProjectOutlineBase,
-  deriveOutlineView,
+  buildProjectFractalTree,
   PROJECT_ROOT_CRUMB_ID,
-  type OutlineBase,
   type FractalOutlineProjection,
   type OutlinerNode,
   type VDocDocument,
@@ -13,11 +11,7 @@ import {
 
 import { useSlotSelectionStore } from "@/entities/slot";
 import { useStudioDocumentStore } from "@/entities/vdoc-document";
-import { selectActiveProject, useProjectStore } from "@/entities/vdoc-project";
-import {
-  projectWorkingOutlineToOutlinerNodes,
-  useWorkingOutlineStore,
-} from "@/entities/working-outline";
+import { selectActiveProject, selectOutlineProject, useProjectStore } from "@/entities/vdoc-project";
 import { useWorkspaceSessionStore } from "@/entities/workspace-session";
 import { revealCanvasElement, scrollToCanvasPage } from "@/shared/lib";
 
@@ -33,51 +27,17 @@ const EMPTY_PROJECT: VProjectManifest = {
 };
 
 /**
- * 아웃라인 투영은 아웃라이너 · 브레드크럼 · 캔버스가 함께 쓴다. 두 층으로 기억한다.
- * - 바탕(base): 프로젝트 · 문서 · 단계 · 작업 아웃라인이 같으면 그대로. 문서 조각은 문서 객체별로 캐시되므로
- *   슬롯 한 칸을 고치면 그 문서 조각만 다시 만든다 (`buildProjectOutlineBase`).
- * - 보기(view): 줌 루트만 바뀌면 바탕을 다시 만들지 않고 보기만 다시 계산한다 (`deriveOutlineView`).
+ * 아웃라인 투영은 아웃라이너 · 브레드크럼 · 캔버스가 함께 쓴다. 입력이 같으면 한 번만 계산하도록
+ * 마지막 입력/결과를 모듈에 기억한다 (소비자마다 `useMemo` 를 두면 같은 트리를 세 번 만든다).
  */
-type BaseInputs = [VProjectManifest, VDocDocument[], string, unknown];
-let lastBaseInputs: BaseInputs | null = null;
-let lastBase: { base: OutlineBase; project: VProjectManifest } | null = null;
-let lastViewKey: [OutlineBase, string] | null = null;
+type ProjectionInputs = [VProjectManifest, VDocDocument[], string];
+let lastInputs: ProjectionInputs | null = null;
 let lastProjection: FractalOutlineProjection | null = null;
 
-function outlineBase(
-  project: VProjectManifest,
-  docs: VDocDocument[],
-  phase: string,
-  workingOutline: ReturnType<typeof useWorkingOutlineStore.getState>["outline"]
-): { base: OutlineBase; project: VProjectManifest } {
-  const inputs: BaseInputs = [project, docs, phase, workingOutline];
-  if (lastBase && lastBaseInputs && inputs.every((v, i) => v === lastBaseInputs![i])) return lastBase;
-  lastBaseInputs = inputs;
-  const useWorking =
-    phase === "storylining" &&
-    workingOutline &&
-    workingOutline.projectId === project.projectId;
-  const projectedProject = useWorking
-    ? {
-        ...project,
-        storylineNodes: projectWorkingOutlineToOutlinerNodes(workingOutline, project.title),
-      }
-    : project;
-  lastBase = { base: buildProjectOutlineBase(projectedProject, useWorking ? [] : docs), project: projectedProject };
-  return lastBase;
-}
-
-function projectOutline(
-  project: VProjectManifest,
-  docs: VDocDocument[],
-  zoomRootNodeId: string,
-  phase: string,
-  workingOutline: ReturnType<typeof useWorkingOutlineStore.getState>["outline"]
-): FractalOutlineProjection {
-  const { base, project: projectedProject } = outlineBase(project, docs, phase, workingOutline);
-  if (lastProjection && lastViewKey && lastViewKey[0] === base && lastViewKey[1] === zoomRootNodeId) return lastProjection;
-  lastViewKey = [base, zoomRootNodeId];
-  lastProjection = shareStructure(lastProjection, deriveOutlineView(base, projectedProject, zoomRootNodeId));
+function projectOutline(...inputs: ProjectionInputs): FractalOutlineProjection {
+  if (lastProjection && lastInputs && inputs.every((v, i) => v === lastInputs![i])) return lastProjection;
+  lastInputs = inputs;
+  lastProjection = shareStructure(lastProjection, buildProjectFractalTree(...inputs));
   return lastProjection;
 }
 
@@ -90,7 +50,6 @@ function shallowEqual<T extends object>(a: T, b: T): boolean {
 }
 
 function shareArray<T extends object>(prev: readonly T[] | undefined, next: T[], pool: Map<string, T>, key: (v: T) => string): T[] {
-  if (prev === next) return next;
   let same = prev !== undefined && prev.length === next.length;
   const out = next.map((item, i) => {
     const old = pool.get(key(item));
@@ -133,13 +92,11 @@ function shareStructure(prev: FractalOutlineProjection | null, next: FractalOutl
  * 전체 트리를 다시 만들고 캔버스까지 깨운다. `visibleNodes` 는 줌 범위만 반영한다.
  */
 export function getOutlineProjection(): FractalOutlineProjection {
-  const session = useWorkspaceSessionStore.getState();
+  const documents = useStudioDocumentStore.getState();
   return projectOutline(
-    selectActiveProject(useProjectStore.getState()) ?? EMPTY_PROJECT,
-    useStudioDocumentStore.getState().docs,
-    session.zoomRootNodeId,
-    session.currentPhase,
-    useWorkingOutlineStore.getState().outline
+    selectOutlineProject(useProjectStore.getState(), documents.activeDocId) ?? EMPTY_PROJECT,
+    documents.docs,
+    useWorkspaceSessionStore.getState().zoomRootNodeId
   );
 }
 
@@ -148,7 +105,6 @@ function subscribeOutlineInputs(onChange: () => void): () => void {
     useProjectStore.subscribe(onChange),
     useStudioDocumentStore.subscribe(onChange),
     useWorkspaceSessionStore.subscribe(onChange),
-    useWorkingOutlineStore.subscribe(onChange),
   ];
   return () => unsubscribers.forEach((u) => u());
 }
@@ -158,13 +114,12 @@ function subscribeOutlineInputs(onChange: () => void): () => void {
  * 예전에는 페이지 최상위가 `docs` 를 통째로 구독해, 슬롯 한 칸이 바뀌어도 앱 전체가 두 번씩 다시 그려졌다.
  */
 export function useOutlineSelector<T>(select: (projection: FractalOutlineProjection) => T): T {
-  const getSnapshot = () => select(getOutlineProjection());
-  return useSyncExternalStore(subscribeOutlineInputs, getSnapshot, getSnapshot);
+  return useSyncExternalStore(subscribeOutlineInputs, () => select(getOutlineProjection()));
 }
 
 /** 현재 줌 상태의 아웃라인 투영 (읽기 전용). 투영 내용이 실제로 바뀔 때만 다시 그린다. */
 export function useOutlineProjection(): FractalOutlineProjection {
-  return useSyncExternalStore(subscribeOutlineInputs, getOutlineProjection, getOutlineProjection);
+  return useSyncExternalStore(subscribeOutlineInputs, getOutlineProjection);
 }
 
 /** 노드가 가리키는 문서 · 페이지 · 블록 · 슬롯을 캔버스에서 고르고 보여준다. */

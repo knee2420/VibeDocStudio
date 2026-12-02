@@ -47,6 +47,8 @@ export interface AiStagingState {
   /** 변경안 하나를 고친다 (부분 승인 뒤 남은 부분 · 경고 갱신). */
   replace: (change: StagedAiChange) => void;
   clear: () => void;
+  /** 거절했던 변경안을 그대로 되살린다 (거절 되돌리기 — S6). */
+  restore: (changes: StagedAiChange[], proposals?: Record<string, StagedProposalEntry>) => void;
   /** `abort` 는 그 실행을 실제로 멈추는 방법(요청 중단 + 서버 취소)이다. */
   startRun: (runId: string, abort: () => void) => void;
   finishRun: (runId: string) => void;
@@ -243,6 +245,13 @@ export const useAiStagingStore = create<AiStagingState>((set, get) => {
     clear: () => {
       get().queue.forEach((c) => removedSinceSync.add(c.diffId));
       setQueue([], false, {});
+    },
+    restore: (changes, proposals) => {
+      if (changes.length === 0) return;
+      changes.forEach((c) => removedSinceSync.delete(c.diffId));
+      const known = new Set(get().queue.map((c) => c.diffId));
+      const back = changes.filter((c) => !known.has(c.diffId));
+      setQueue([...get().queue, ...back], true, { ...get().proposals, ...(proposals ?? {}) });
     },
 
     startRun: (runId, abort) => {

@@ -6,11 +6,16 @@ import { AiAttachLayer, registerWorkspaceAi, useAiScopeLiveSync } from "@/featur
 import { registerCitationNavigation, registerEvidenceFocusAi, useEvidenceFocusSync, useEvidenceStaleCheck } from "@/features/evidence-focus";
 import { GlobalUndoToastHost, useGlobalStudioShortcuts } from "@/features/command-bus";
 import { registerSlotAiActions } from "@/features/compose-slot-ai";
-import { registerAgentDraftSync } from "@/features/manage-documents";
+import { useActiveDiffStore } from "@/features/document-diff";
+import { registerAgentDraftSync, StartChooserHost } from "@/features/manage-documents";
 import { DeckCardPreview, registerKnowledgeDeckAi, useKnowledgeDeckBootstrap } from "@/features/knowledge-deck-ai";
 import { SlotFormattingSubToolbar } from "@/features/edit-slot-richtext";
+import { ExportFlowHost } from "@/features/export-import-vdoc";
+import { NextBlankPill } from "@/features/fill-progress";
+import { useActiveSlotEditorStore } from "@vibe/slot-editor";
 import { useMutateCanvasBlocks } from "@/features/mutate-canvas-blocks";
 import { usePdfScaffoldSync } from "@/features/mutate-document-pages";
+import { PlaygroundBanner, useLabMode } from "@/features/playground";
 import { HoverPagePeekCard } from "@/features/peek-page";
 import { useWorkspaceBootstrap, useWorkspaceUrlSync } from "@/features/workspace-persistence";
 import { useZoomHierarchySync } from "@/features/zoom-hierarchy";
@@ -18,7 +23,7 @@ import { DocumentPreviewPanel, OutlinePreviewSidebar } from "@/widgets/outline-p
 import { ResourceManagerSplitViewport, ResourcePreviewHost } from "@/widgets/resource-manager";
 import { SlotInspectorDrawer } from "@/widgets/slot-inspector-drawer";
 import { StudioActivityBar } from "@/widgets/studio-activity-bar";
-import { StudioTopRibbon } from "@/widgets/studio-top-ribbon";
+import { PageTabBar, StudioTopRibbon } from "@/widgets/studio-top-ribbon";
 import { VDocPageCanvas } from "@/widgets/vdoc-page-canvas";
 
 /**
@@ -55,24 +60,37 @@ const StudioWorkspace: React.FC = () => {
   const blocks = useMutateCanvasBlocks();
 
   const currentPhase = useWorkspaceSessionStore((s) => s.currentPhase);
+  const activeDiff = useActiveDiffStore((s) => s.activeDiff);
+  // 실험실 모드(플레이그라운드 초안)면 화면 전체 색을 바꾼다 — styles.css 의 [data-studio-mode="lab"]
+  const lab = useLabMode();
+  // S4: 글자를 고르기 전에는 서식 툴바를 숨긴다 (첫 화면 막대 줄이기). 칸을 눌러 편집을 시작하면 나타난다.
+  const editingText = useActiveSlotEditorStore((s) => Boolean(s.activeEditor && !s.activeEditor.isDestroyed));
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#f4f5f7] text-slate-900 overflow-hidden select-none">
+    <div
+      data-studio-mode={lab ? "lab" : "project"}
+      className="h-screen w-screen flex flex-col bg-[#f4f5f7] text-slate-900 overflow-hidden select-none"
+    >
       <StudioTopRibbon />
 
       <div className="flex-1 flex overflow-hidden relative">
         <StudioActivityBar />
         <DocumentPreviewPanel />
+        <OutlinePreviewSidebar />
 
-        {/* 중앙 에디터 작업 공간: 상단 서식 툴바 + (좌측 아웃라이너 | 중앙 캔버스) */}
+        {/* 중앙 에디터 작업 공간: 페이지 탭바 + 서식 툴바 + 중앙 캔버스 (좌/우 사이드바 사이에만 배치) */}
         <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-          {currentPhase === "drafting" && (
+          <PageTabBar />
+          <PlaygroundBanner />
+
+          {currentPhase === "drafting" && !activeDiff && editingText && (
             <SlotFormattingSubToolbar onTableCommand={blocks.runTableCommand} />
           )}
 
-          <div className="flex-1 flex overflow-hidden relative">
-            <OutlinePreviewSidebar />
+          <div className="relative flex-1 min-h-0 flex flex-col">
             <VDocPageCanvas />
+            {/* N2: 다음 빈칸 하나만 — 막대를 늘리지 않는 떠 있는 알약 */}
+            {currentPhase === "drafting" && !activeDiff && !lab && <NextBlankPill />}
           </div>
         </div>
 
@@ -86,6 +104,8 @@ const StudioWorkspace: React.FC = () => {
       </div>
 
       <GlobalUndoToastHost />
+      <StartChooserHost />
+      <ExportFlowHost />
       <HoverPagePeekCard />
       <AiAttachLayer />
       <ResourcePreviewHost />

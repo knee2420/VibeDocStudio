@@ -1,14 +1,29 @@
 import React, { useEffect, useRef, useState } from "react";
-import { BadgeCheck, Sparkles } from "lucide-react";
+import { BadgeCheck, RotateCcw, Sparkles, X } from "lucide-react";
 
-import { slotFillState, type StagedSlotHtmlChange, type VDocDocument, type VDocSlot } from "@vibe/vdoc-schema";
+import { evidenceForSlot, slotFillState, type StagedSlotHtmlChange, type VDocSlot } from "@vibe/vdoc-schema";
 
 import { stagedSlotIds, useAiStagingStore } from "@/entities/ai-staging";
 import { useStudioDocumentStore } from "@/entities/vdoc-document";
 import { useWorkspaceSessionStore } from "@/entities/workspace-session";
+import { restoreSlots } from "@/features/document-revisions";
 import { useSlotContentActions } from "@/features/edit-slot-richtext";
 import { openEvidence, useEvidenceFocusStore } from "@/features/evidence-focus";
 import { SlotChangeReview } from "@/features/stage-ai-changes";
+import { htmlToPlain } from "@/shared/lib";
+
+import { useSlotGutterChange, type GutterChangeKind } from "../model/WorkingChangeContext";
+
+const GUTTER_COLOR: Record<GutterChangeKind, string> = {
+  add: "bg-[var(--vds-git-add)]",
+  mod: "bg-[var(--vds-git-mod)]",
+  del: "bg-[var(--vds-git-del)]",
+};
+const GUTTER_TITLE: Record<GutterChangeKind, string> = {
+  add: "새로 추가됨",
+  mod: "수정됨",
+  del: "삭제됨",
+};
 
 export interface SlotFrameProps {
   slot: VDocSlot;
@@ -20,56 +35,110 @@ export interface SlotFrameProps {
  * 캔버스 슬롯 하나를 감싸는 틀 (Phase 3):
  * - 승인 대기 변경안이 있으면 그 자리에서 diff 검토 (`SlotChangeReview`)
  * - 채움 상태: 빈 칸(점선) · AI 초안(보라 배지 — 눌러서 검증) · 검증됨(초록)
- * - 근거 역방향 강조: RM 에서 자료를 가리키면 그 자료를 쓰는 칸이 빛난다 (`evidence-focus`)
+ * - N4: AI 초안 칸에는 근거 수 칩을 기본 노출 (근거 없음은 주황)
+ * - 근거 역방향 강조: 자료함에서 자료를 가리키면 그 자료를 쓰는 칸이 빛난다 (`evidence-focus`)
  */
-type EvidenceLinks = NonNullable<VDocDocument["evidenceLinks"]>;
-const staleKeysCache = new WeakMap<EvidenceLinks, Map<string, string>>();
-
-/**
- * 근거가 무효(원문 변경 · 소실)인 슬롯별 표시 키. 슬롯 틀마다 문서 근거 목록 전체를 훑지 않도록
- * 근거 목록 객체별로 한 번만 만든다 (슬롯 수 × 근거 수 → 근거 수).
- */
-function staleKeyFor(links: EvidenceLinks | undefined, slotId: string): string {
-  if (!links || links.length === 0) return "";
-  let bySlot = staleKeysCache.get(links);
-  if (!bySlot) {
-    const grouped = new Map<string, string[]>();
-    for (const l of links) {
-      if (!l.status || l.status === "ok") continue;
-      const list = grouped.get(l.slotId);
-      const key = `${l.status}:${l.locator.label}`;
-      if (list) list.push(key);
-      else grouped.set(l.slotId, [key]);
-    }
-    bySlot = new Map([...grouped].map(([id, keys]) => [id, keys.join("|")]));
-    staleKeysCache.set(links, bySlot);
-  }
-  return bySlot.get(slotId) ?? "";
-}
-
 export const SlotFrame: React.FC<SlotFrameProps> = ({ slot, children, onOpenEvidence }) => {
   const docId = useStudioDocumentStore((s) => s.activeDocId);
   const drafting = useWorkspaceSessionStore((s) => s.currentPhase === "drafting");
   const staged = useAiStagingStore((s) => stagedSlotIds(s.queue, docId).has(slot.slotId));
   const highlighted = useEvidenceFocusStore((s) => s.highlightedSlotIds.has(slot.slotId));
   const { toggleSlotVerified } = useSlotContentActions();
+  const gutterChange = useSlotGutterChange(slot.slotId);
+  const [gutterOpen, setGutterOpen] = useState(false);
   const state = slotFillState(slot, staged ? new Set([slot.slotId]) : undefined);
   const [frameRef, lines] = useRenderedLines(slot.constraints?.maxLines ? slot : null);
   const maxLines = slot.constraints?.maxLines;
   const overflow = maxLines && lines > maxLines;
   // 근거 무효화: 이 칸의 근거 원문이 바뀌었거나 사라졌으면 표시 (내용은 그대로 — 사람이 판단)
-  const staleKey = useStudioDocumentStore((s) =>
-    staleKeyFor(s.docs.find((x) => x.docId === docId)?.evidenceLinks, slot.slotId)
-  );
+  const staleKey = useStudioDocumentStore((s) => {
+    const d = s.docs.find((x) => x.docId === docId);
+    const bad = (d?.evidenceLinks ?? []).filter((l) => l.slotId === slot.slotId && l.status && l.status !== "ok");
+    return bad.map((l) => `${l.status}:${l.locator.label}`).join("|");
+  });
+
+  // N4 (스마트 공개): AI 가 쓴 칸은 근거 수를 기본으로 보여 준다 — 눌러야 보이던 근거를 겉으로.
+  const evidenceCount = useStudioDocumentStore((s) => {
+    const d = s.docs.find((x) => x.docId === docId);
+    return d ? evidenceForSlot(d, slot.slotId).filter((l) => l.status !== "missing").length : 0;
+  });
 
   const ring = highlighted
-    ? "ring-2 ring-amber-400 ring-offset-1 rounded-sm bg-amber-50/40"
+    ? "ring-2 ring-[var(--vds-accent)] ring-offset-1 rounded-sm bg-[var(--vds-accent-soft)]"
     : drafting && state === "empty"
-      ? "outline outline-1 outline-dashed outline-amber-300/80 outline-offset-2 rounded-sm"
+      ? "outline outline-1 outline-dashed outline-zinc-300 outline-offset-2 rounded-sm"
       : "";
 
   return (
-    <div ref={frameRef} className={`relative ${ring}`} data-fill-state={state} data-overflow={overflow ? "1" : undefined}>
+    <div
+      ref={frameRef}
+      className={`relative group/slot ${ring}`}
+      data-fill-state={state}
+      data-overflow={overflow ? "1" : undefined}
+      data-change-gutter={gutterChange?.kind}
+      data-change-label={gutterChange ? `${gutterChange.label} ${gutterChange.statText}` : undefined}
+    >
+      {/* Antigravity / VS Code 스타일 왼쪽 3px 변경 거터 막대 */}
+      {gutterChange && !staged && (
+        <button
+          type="button"
+          data-testid={`slot-change-gutter-${slot.slotId}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            setGutterOpen((v) => !v);
+          }}
+          title={`${GUTTER_TITLE[gutterChange.kind]} (${gutterChange.statText}) · 클릭해 이전 글 보기`}
+          className={`absolute -left-2.5 top-0.5 bottom-0.5 w-[3px] hover:w-[5px] rounded-full transition-all cursor-pointer z-20 ${GUTTER_COLOR[gutterChange.kind]}`}
+        />
+      )}
+
+      {/* 거터 클릭 시 이전 글 인라인 미니 팝오버 + 1클릭 되돌리기 */}
+      {gutterChange && gutterOpen && !staged && (
+        <div
+          data-testid={`slot-gutter-popover-${slot.slotId}`}
+          onClick={(e) => e.stopPropagation()}
+          className="absolute left-0 top-full mt-1.5 z-40 w-[min(360px,90vw)] rounded-lg border border-slate-200 bg-white shadow-xl p-2.5 text-[11.5px] text-slate-700 select-text"
+        >
+          <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-slate-100">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+              <span className={`w-2 h-2 rounded-full ${GUTTER_COLOR[gutterChange.kind]}`} />
+              {GUTTER_TITLE[gutterChange.kind]}
+              <span className="font-mono text-[10.5px] font-normal text-slate-400">{gutterChange.statText}</span>
+            </span>
+            <div className="flex items-center gap-1">
+              {gutterChange.kind !== "add" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    restoreSlots(docId, [{ slotId: slot.slotId, before: gutterChange.before }], `${gutterChange.label} 되돌리기`);
+                    setGutterOpen(false);
+                  }}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-medium cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  되돌리기
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setGutterOpen(false)}
+                className="p-0.5 rounded hover:bg-slate-100 text-slate-400 cursor-pointer"
+                title="닫기"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+          {gutterChange.kind === "add" ? (
+            <p className="text-[11px] text-emerald-700">마지막 버전 이후 새로 추가된 내용입니다.</p>
+          ) : (
+            <div className="max-h-32 overflow-y-auto rounded bg-rose-50/70 border border-rose-200/70 px-2 py-1.5 text-[11px] text-rose-900/90 whitespace-pre-wrap leading-relaxed">
+              {htmlToPlain(gutterChange.before) || "(비어 있음)"}
+            </div>
+          )}
+        </div>
+      )}
+
       <SlotChangeReview
         slot={slot}
         docId={docId}
@@ -106,6 +175,21 @@ export const SlotFrame: React.FC<SlotFrameProps> = ({ slot, children, onOpenEvid
           근거 변경됨
         </button>
       )}
+      {drafting && state === "ai-draft" && !staged && (
+        <span
+          data-testid={`slot-evidence-count-${slot.slotId}`}
+          title={
+            evidenceCount > 0
+              ? `이 칸은 근거 자료 ${evidenceCount}개에 기대어 썼어요 — 칸을 고르면 오른쪽 자료함에 근거가 펼쳐져요`
+              : "근거 자료 없이 AI 가 쓴 칸이에요 — 사실 · 수치는 한 번 더 확인하세요"
+          }
+          className={`absolute right-9 -top-2 z-10 px-1.5 py-px rounded-full border text-[9px] font-semibold shadow-2xs select-none ${
+            evidenceCount > 0 ? "bg-emerald-50 border-emerald-200 text-emerald-700" : "bg-orange-50 border-orange-200 text-orange-700"
+          }`}
+        >
+          {evidenceCount > 0 ? `근거 ${evidenceCount}` : "근거 없음"}
+        </span>
+      )}
       {drafting && (state === "ai-draft" || state === "verified") && !staged && (
         <button
           type="button"
@@ -113,8 +197,10 @@ export const SlotFrame: React.FC<SlotFrameProps> = ({ slot, children, onOpenEvid
             e.stopPropagation();
             toggleSlotVerified(slot.slotId);
           }}
-          className={`absolute -right-1 -top-2 z-10 inline-flex items-center gap-0.5 px-1 py-px rounded-full border text-[9px] font-bold shadow-sm cursor-pointer select-none ${
-            state === "verified" ? "bg-emerald-50 border-emerald-300 text-emerald-700" : "bg-violet-50 border-violet-300 text-violet-700"
+          className={`absolute -right-1 -top-2 z-10 inline-flex items-center gap-0.5 px-1.5 py-px rounded-full border text-[9px] font-medium shadow-2xs cursor-pointer select-none transition-opacity ${
+            state === "verified"
+              ? "bg-white/95 border-[#e6e6e8] text-[#6e6e73] opacity-0 group-hover/slot:opacity-100"
+              : "bg-white/95 border-[#e6e6e8] text-[#f97316]"
           }`}
           title={
             state === "verified"

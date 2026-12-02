@@ -276,7 +276,7 @@ const TriTreeSection: React.FC<{
       )}
       {section.nodes.length === 0 ? (
         <div className="px-3 py-2 text-center text-slate-400">
-          {section.emptyText || "RM 에서 원본을 체크하세요."}
+          {section.emptyText || "자료함에서 원본을 체크하세요."}
         </div>
       ) : (
         section.nodes.map((rootNode) => renderNode(rootNode))

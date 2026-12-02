@@ -9,7 +9,7 @@ export const heroBlock = defineBlockKind<HeroBlockDef>({
   kinds: ["hero"],
   label: "사진 표지",
   category: "media",
-  icon: "image",
+  icon: "book-image",
   outlineTag: ">",
   slotIds: heroSlots,
   units: (b) => [

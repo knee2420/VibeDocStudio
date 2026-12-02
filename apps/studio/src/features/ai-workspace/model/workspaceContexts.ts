@@ -367,7 +367,7 @@ export const WORKSPACE_CONTEXT_PROVIDERS: ContextProvider[] = [
   SCOPE_CONTEXT_PROVIDER,
   {
     id: "slots",
-    label: "슬롯",
+    label: "칸",
     search: (q) => {
       const d = doc();
       if (!d) return [];

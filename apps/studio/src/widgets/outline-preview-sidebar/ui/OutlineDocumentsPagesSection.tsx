@@ -1,5 +1,5 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Plus } from "lucide-react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Plus } from "lucide-react";
 
 import type { OutlinerNode } from "@vibe/vdoc-schema";
 
@@ -7,11 +7,16 @@ import { useStudioDocumentStore } from "@/entities/vdoc-document";
 import { useWorkspaceLayoutStore } from "@/entities/workspace-layout";
 import { useWorkspaceSessionStore } from "@/entities/workspace-session";
 import { isPageTargetNode } from "@/features/edit-outline";
+import { useBlankSlots } from "@/features/fill-progress";
+import { playgroundActions, usePlaygroundDocIds, usePlaygroundVariants, variantKey } from "@/features/playground";
+import { errorMessage } from "@/shared/lib";
 
 import { useSplitterDrag } from "../lib/useSplitterDrag";
 import { minDepth, selectPageTreeForZoom } from "../model/outlineSections";
-import { useWindowedNodes } from "../model/useWindowedNodes";
+import { useFigmaDiffStatusMap } from "../model/useFigmaDiffStatus";
+import { ADD_PAGE_TRIGGER_ATTR } from "./AddPageFlow";
 import { OutlineNodeRow } from "./OutlineNodeRow";
+import { VariantRows } from "./VariantRows";
 import { AddNodeButton, type SectionProps } from "./outlineSectionParts";
 
 /**
@@ -24,22 +29,80 @@ import { AddNodeButton, type SectionProps } from "./outlineSectionParts";
 export const DocumentsPagesSection: React.FC<
   SectionProps & {
     allNodes: OutlinerNode[];
+    hasChildrenMap?: Record<string, boolean>;
     /** 투영의 줌 루트 id. */
     zoomRootId: string;
-    /** 머리말 `+`: 새 문서 메뉴 (A4 · 블로그 글 · 불러오기). 페이지 추가는 문서 행의 버튼이 맡는다. */
-    onNewDocument: (anchorEl: HTMLElement) => void;
+    /** 머리말 `+`: 현재 활성 문서에 페이지를 추가하는 출처 팝오버를 연다 (기본 페이지 · PDF · 템플릿 · URL). */
+    onAddPage: (anchorEl: HTMLElement) => void;
     onAddNode?: () => void;
   }
-> = ({ activeDocId, actions, phase, renaming, reportOrder, allNodes, zoomRootId, onNewDocument, onAddNode }) => {
+> = ({ activeDocId, actions, phase, renaming, reportOrder, allNodes, hasChildrenMap, zoomRootId, onAddPage, onAddNode }) => {
   const [folded, setFolded] = useState(false);
   const collapsedNodeIds = useWorkspaceSessionStore((s) => s.collapsedNodeIds);
+  const setNodesCollapsed = useWorkspaceSessionStore((s) => s.setNodesCollapsed);
   const selectedNodeId = useWorkspaceSessionStore((s) => s.selectedOutlinerNodeId);
   const activePageId = useStudioDocumentStore((s) => s.activePageId);
+  // N2: 활성 문서의 쪽마다 빈 칸 수 (진행 표시)
+  const { byPage: blankByPage, fillable } = useBlankSlots();
+
+  // 접힘 전의 전체 문서·페이지 목록
+  const baseNodes = useMemo(
+    () => selectPageTreeForZoom(allNodes, [], allNodes.find((n) => n.nodeId === zoomRootId)),
+    [allNodes, zoomRootId]
+  );
+  // 접기/펴기 대상 부모 노드 (문서 행 및 자식이 있는 페이지 행)
+  const parentIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const n of baseNodes) {
+      if (n.zoomLevel === "document" || (hasChildrenMap && hasChildrenMap[n.nodeId])) {
+        ids.push(n.nodeId);
+      }
+    }
+    return ids;
+  }, [baseNodes, hasChildrenMap]);
+
+  const isAnyCollapsed = useMemo(() => {
+    const collapsed = new Set(collapsedNodeIds);
+    return parentIds.some((id) => collapsed.has(id));
+  }, [parentIds, collapsedNodeIds]);
 
   const nodes = useMemo(
     () => selectPageTreeForZoom(allNodes, collapsedNodeIds, allNodes.find((n) => n.nodeId === zoomRootId)),
     [allNodes, collapsedNodeIds, zoomRootId]
   );
+  const depthOffset = useMemo(() => minDepth(nodes), [nodes]);
+  const diffStatusMap = useFigmaDiffStatusMap(allNodes);
+
+  // 버전(v1 · v2 …): 플레이그라운드 사본이 곧 그 쪽 · 문서의 다른 버전이다. 플레이그라운드 트리를 보는 중에는 쓰지 않는다.
+  const variants = usePlaygroundVariants();
+  const playgroundIds = usePlaygroundDocIds();
+  const showingPlayground = playgroundIds.has(activeDocId);
+  const variantsRef = useRef(variants);
+  variantsRef.current = variants;
+  const nodeVariants = (node: OutlinerNode) => {
+    if (showingPlayground || !node.targetDocId) return undefined;
+    if (isPageTargetNode(node)) return node.targetPageId ? variants.get(variantKey(node.targetDocId, node.targetPageId)) : undefined;
+    return node.zoomLevel === "document" ? variants.get(variantKey(node.targetDocId)) : undefined;
+  };
+  const createVariant = useCallback(async (node: OutlinerNode) => {
+    const docId = node.targetDocId;
+    const doc = useStudioDocumentStore.getState().docs.find((d) => d.docId === docId);
+    if (!docId || !doc) return;
+    try {
+      if (isPageTargetNode(node) && node.targetPageId) {
+        const page = doc.pages.find((p) => p.pageId === node.targetPageId);
+        const n = (variantsRef.current.get(variantKey(docId, node.targetPageId))?.length ?? 0) + 2;
+        await playgroundActions.copyPage(docId, node.targetPageId, { title: `${page?.pageLabel ?? "쪽"} v${n}` });
+      } else {
+        const n = (variantsRef.current.get(variantKey(docId))?.length ?? 0) + 2;
+        await playgroundActions.copyDocument(docId, { title: `${doc.title} v${n}` });
+      }
+    } catch (err) {
+      window.alert(errorMessage(err, "새 버전을 만들지 못했어요."));
+    }
+  }, []);
+  useLayoutEffect(() => reportOrder(folded ? [] : nodes), [folded, nodes, reportOrder]);
+
   const paneHeight = useWorkspaceLayoutStore((s) => s.pagesPaneHeight);
   const treeRef = useRef<HTMLDivElement>(null);
   const onSplitterDown = useSplitterDrag(
@@ -52,12 +115,6 @@ export const DocumentsPagesSection: React.FC<
     () => nodes.find((n) => isPageTargetNode(n) && n.targetPageId === activePageId && (n.targetDocId || activeDocId) === activeDocId)?.nodeId,
     [nodes, activePageId, activeDocId]
   );
-  const { visibleNodes: renderedNodes, remainingCount, showMore } = useWindowedNodes(nodes, treeRef, {
-    resetKey: `pages:${zoomRootId}:${activeDocId}`,
-    ensureNodeId: currentNodeId,
-  });
-  const depthOffset = useMemo(() => minDepth(nodes), [nodes]);
-  useLayoutEffect(() => reportOrder(folded ? [] : nodes), [folded, nodes, reportOrder]);
   useEffect(() => {
     if (!currentNodeId) return;
     treeRef.current?.querySelector(`[data-node-id="${CSS.escape(currentNodeId)}"]`)?.scrollIntoView({ block: "nearest" });
@@ -77,16 +134,30 @@ export const DocumentsPagesSection: React.FC<
           <span className="fig-section-meta">{nodes.length}</span>
           {folded ? <ChevronRight className="w-3 h-3 text-black/50" /> : <ChevronDown className="w-3 h-3 text-black/50" />}
         </button>
-        <button
-          type="button"
-          data-new-doc-trigger=""
-          data-testid="outline-new-doc-menu-btn"
-          onClick={(e) => onNewDocument(e.currentTarget)}
-          title="새 문서 (A4 · 블로그 글 · 불러오기)"
-          className="fig-icon-btn"
-        >
-          <Plus className="w-3.5 h-3.5" />
-        </button>
+
+        <div className="flex items-center shrink-0">
+          <button
+            type="button"
+            data-testid="toggle-collapse-all-pages-btn"
+            disabled={parentIds.length === 0}
+            onClick={() => setNodesCollapsed(parentIds, !isAnyCollapsed)}
+            title={isAnyCollapsed ? "모두 펼치기" : "모두 접기"}
+            className="fig-icon-btn"
+          >
+            {isAnyCollapsed ? <ChevronsUpDown className="w-3.5 h-3.5" /> : <ChevronsDownUp className="w-3.5 h-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            {...ADD_PAGE_TRIGGER_ATTR}
+            data-testid="outline-add-page-btn"
+            onClick={(e) => onAddPage(e.currentTarget)}
+            title="페이지 추가 출처 (기본 페이지 · PDF · 템플릿 · URL)"
+            className="fig-icon-btn"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {!folded && (
@@ -97,10 +168,13 @@ export const DocumentsPagesSection: React.FC<
           style={{ maxHeight: paneHeight }}
           className="pb-2 overflow-y-auto overflow-x-hidden"
         >
-          {renderedNodes.map((node) => {
+          {nodes.map((node) => {
             const isPage = isPageTargetNode(node);
             const isCurrent = isPage && node.targetPageId === activePageId && (node.targetDocId || activeDocId) === activeDocId;
+            const rowVariants = nodeVariants(node);
+            const docCollapsed = node.zoomLevel === "document" && collapsedNodeIds.includes(node.nodeId);
             return (
+              <React.Fragment key={node.nodeId}>
               <OutlineNodeRow
                 key={node.nodeId}
                 node={node}
@@ -113,18 +187,25 @@ export const DocumentsPagesSection: React.FC<
                 sel={!isPage && node.zoomLevel !== "document" && selectedNodeId === node.nodeId ? "on" : undefined}
                 hasChildren={node.zoomLevel === "document"}
                 renamingInitialTitle={renaming?.nodeId === node.nodeId ? renaming.initialTitle : undefined}
+                diffState={diffStatusMap[node.nodeId]}
+                variantCount={rowVariants?.length ?? 0}
+                onCreateVariant={showingPlayground ? undefined : createVariant}
+                blankCount={
+                  fillable > 0 && isPage && node.targetPageId && (node.targetDocId || activeDocId) === activeDocId
+                    ? (blankByPage.get(node.targetPageId) ?? 0)
+                    : undefined
+                }
               />
+              {rowVariants && !docCollapsed && (
+                <VariantRows
+                  variants={rowVariants}
+                  level={Math.max(0, node.depth - depthOffset) + 1}
+                  targetName={isPage ? (useStudioDocumentStore.getState().docs.find((d) => d.docId === node.targetDocId)?.pages.find((p) => p.pageId === node.targetPageId)?.pageLabel ?? node.title) : node.title}
+                />
+              )}
+              </React.Fragment>
             );
           })}
-          {remainingCount > 0 && (
-            <button
-              type="button"
-              onClick={showMore}
-              className="fig-row w-[calc(100%-16px)] text-[11px] text-black/60 hover:text-black/90 underline cursor-pointer"
-            >
-              나머지 {remainingCount}개 페이지 더 보기
-            </button>
-          )}
           {onAddNode && <AddNodeButton onClick={onAddNode} />}
         </div>
       )}
