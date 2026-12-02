@@ -506,6 +506,7 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
         vdocUiBridge: runtime.vdocUiBridge,
         docs: runtime.docs,
         openVaultFile: (path, mode) => runtime.openVaultFile(path, mode ?? "current"),
+        openFileInPairTabGroup: (path, opts) => runtime.openFileInPairTabGroup(path, opts),
         stageAssetPreview: (assetId) =>
           dispatchAssetHubCommand({ type: "stage-preview", assetId }),
         revealResource: (rawTag, sourcePath) =>
@@ -1032,6 +1033,7 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
         label: "웹 스크랩 추가 (.vclip)...",
         icon: <Globe className="h-3.5 w-3.5 text-emerald-400" />,
         targetKinds: ["folder", "root"],
+        group: "create",
         onSelect: (folderPath) => {
           const url = window.prompt("스크랩할 웹 URL 을 입력하세요 (https://...):", "https://");
           if (!url || !/^https?:\/\//i.test(url.trim())) return;
@@ -1045,15 +1047,6 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
             runtime.openVaultFile(bundlePath, "new-tab");
             runtime.pushLog("vault", "ok", `웹 스크랩 생성: ${bundlePath}`);
           });
-        },
-      },
-      {
-        id: "import-ref-here",
-        label: "Import Reference (.ref)...",
-        icon: <BookOpen className="h-3.5 w-3.5 text-amber-400" />,
-        targetKinds: ["folder", "root"],
-        onSelect: (folderPath) => {
-          openImportReferenceModal(undefined, folderPath);
         },
       },
       {
@@ -1104,7 +1097,7 @@ const IdeWorkbenchView: React.FC<IdeWorkbenchViewProps> = ({
       },
       ...deckContextActions(ai),
     ],
-    [openImportReferenceModal, runtime, ai]
+    [runtime, ai]
   );
 
   // Global IDE keyboard shortcuts

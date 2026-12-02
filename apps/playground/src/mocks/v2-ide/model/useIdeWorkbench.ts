@@ -53,6 +53,7 @@ import {
   isVDocPath,
   parseOutlineJson,
   parseVDocJson,
+  serializeOutlineJson,
   rewriteOutlineBindingsOnRename,
   rewriteVDocPointersOnRename,
   serializeVDocJson,
@@ -96,7 +97,11 @@ export interface IdeWorkbenchRuntime {
    */
   readonly openFileInPairTabGroup: (
     targetPath: string,
-    options?: { readonly sourceTabId?: string; readonly sourcePath?: string }
+    options?: {
+      readonly sourceTabId?: string;
+      readonly sourcePath?: string;
+      readonly targetSide?: "left" | "right";
+    }
   ) => void;
   readonly openWikilink: (
     linkTarget: string,
@@ -412,7 +417,9 @@ export function createIdeWorkbenchRuntime(
     if (!meta) return;
 
     if (meta.pair) {
-      if (sourceTabId === meta.pair.leftTabId) {
+      if (options?.targetSide) {
+        latest.setTabGroupPairSlot(tabGroupId, options.targetSide, targetTabId);
+      } else if (sourceTabId === meta.pair.leftTabId) {
         latest.setTabGroupPairSlot(tabGroupId, "right", targetTabId);
       } else if (sourceTabId === meta.pair.rightTabId) {
         latest.setTabGroupPairSlot(tabGroupId, "left", targetTabId);
@@ -424,11 +431,12 @@ export function createIdeWorkbenchRuntime(
         });
       }
     } else {
-      latest.enableTabGroupPair(tabGroupId, {
-        leftTabId: sourceTabId,
-        rightTabId: targetTabId,
-        activeSide: "right",
-      });
+      latest.enableTabGroupPair(
+        tabGroupId,
+        options?.targetSide === "left"
+          ? { leftTabId: targetTabId, rightTabId: sourceTabId, activeSide: "left" }
+          : { leftTabId: sourceTabId, rightTabId: targetTabId, activeSide: "right" }
+      );
     }
 
     explorer.getState().setActiveFilePath(node.path);
@@ -516,40 +524,36 @@ export function createIdeWorkbenchRuntime(
     const newPath = vault.getUniquePath(targetFolder, slug, ext);
 
     if (ext === "outline") {
-      const now = new Date().toISOString();
-      const outlinePayload = JSON.stringify(
-        {
-          version: 1,
-          id: `outline-ai-${Date.now().toString(36)}`,
-          title: slug,
-          defaultView: "bullets",
-          createdAt: now,
-          updatedAt: now,
-          rootNodes: [
-            {
-              id: "ai-r1",
-              text: directive.prompt,
-              isFolded: false,
-              children: [
-                {
-                  id: "ai-c1",
-                  text: `출처 2D 문서: ${selSummary}`,
-                  isFolded: false,
-                  children: [],
-                },
-                {
-                  id: "ai-c2",
-                  text: selText ? `원문 컨텍스트: ${selText.slice(0, 120)}` : "후속 작업 항목 정리",
-                  isFolded: false,
-                  children: [],
-                },
-              ],
-            },
-          ],
-        },
-        null,
-        2
-      );
+      const now = Date.now();
+      const outlinePayload = serializeOutlineJson({
+        version: "1.0.0",
+        id: `outline-ai-${now.toString(36)}`,
+        title: slug,
+        defaultView: "bullets",
+        createdAt: now,
+        updatedAt: now,
+        rootNodes: [
+          {
+            id: "ai-r1",
+            text: directive.prompt,
+            isFolded: false,
+            children: [
+              {
+                id: "ai-c1",
+                text: `출처 2D 문서: ${selSummary}`,
+                isFolded: false,
+                children: [],
+              },
+              {
+                id: "ai-c2",
+                text: selText ? `원문 컨텍스트: ${selText.slice(0, 120)}` : "후속 작업 항목 정리",
+                isFolded: false,
+                children: [],
+              },
+            ],
+          },
+        ],
+      });
       vault.createFile(newPath, outlinePayload);
     } else {
       const mdBody = `---

@@ -15,14 +15,17 @@ export interface OutlineDocBinding {
   readonly lastSyncedAt?: string;
 }
 
+/** 옵시디언 `gaeddong-outliner` 호환 `.outline` 정식 규격 버전. */
+export const OUTLINE_FORMAT_VERSION = "1.0.0" as const;
+
 /** `.outline` 파일 (불릿 트리 문서) 의 저장 형식 */
 export interface OutlineFilePayload {
-  version: number;
+  version: string | number;
   id: string;
   title: string;
   defaultView: ViewMode;
-  createdAt?: string;
-  updatedAt?: string;
+  createdAt?: number | string;
+  updatedAt?: number | string;
   /** 불변 `nodeId -> .vdoc 바인딩` 맵 (1개 `.outline` 에 N개 `.vdoc` 문서 연결 가능). */
   docBindings?: Record<string, OutlineDocBinding>;
   /** 불변 `nodeId -> EvidenceLocator[]` 사이드카 맵 (코어 OutlineNode 를 변형하지 않고 근거를 보관). */
@@ -30,7 +33,69 @@ export interface OutlineFilePayload {
   rootNodes: OutlineNode[];
 }
 
+function normalizeEpochMs(value: unknown, fallback: number): number {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return fallback;
+    if (/^\d+$/.test(trimmed)) {
+      const asNum = Number(trimmed);
+      if (Number.isFinite(asNum)) return Math.trunc(asNum);
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+function normalizeOptionalEpochMs(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    if (/^\d+$/.test(trimmed)) {
+      const asNum = Number(trimmed);
+      if (Number.isFinite(asNum)) return Math.trunc(asNum);
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function normalizeOutlineNodes(nodes: OutlineNode[]): OutlineNode[] {
+  return nodes.map((node) => {
+    const raw = node as OutlineNode & {
+      createdAt?: unknown;
+      updatedAt?: unknown;
+      completedAt?: unknown;
+    };
+    const next: Record<string, unknown> = {
+      ...raw,
+      children: Array.isArray(raw.children) ? normalizeOutlineNodes(raw.children) : [],
+    };
+    if ("createdAt" in raw) {
+      const n = normalizeOptionalEpochMs(raw.createdAt);
+      if (n !== undefined) next.createdAt = n;
+      else delete next.createdAt;
+    }
+    if ("updatedAt" in raw) {
+      const n = normalizeOptionalEpochMs(raw.updatedAt);
+      if (n !== undefined) next.updatedAt = n;
+      else delete next.updatedAt;
+    }
+    if ("completedAt" in raw) {
+      const n = normalizeOptionalEpochMs(raw.completedAt);
+      if (n !== undefined) next.completedAt = n;
+      else delete next.completedAt;
+    }
+    return next as unknown as OutlineNode;
+  });
+}
+
 export function parseOutlineJson(raw: string, fallbackTitle: string): OutlineFilePayload {
+  const now = Date.now();
   try {
     const parsed = JSON.parse(raw) as Partial<OutlineFilePayload>;
     if (Array.isArray(parsed.rootNodes)) {
@@ -42,26 +107,33 @@ export function parseOutlineJson(raw: string, fallbackTitle: string): OutlineFil
         parsed.nodeEvidence && typeof parsed.nodeEvidence === "object"
           ? parsed.nodeEvidence
           : undefined;
+      const createdAt = normalizeEpochMs(parsed.createdAt, now);
+      const updatedAt = normalizeEpochMs(parsed.updatedAt, createdAt);
       return {
-        version: typeof parsed.version === "number" ? parsed.version : 1,
-        id: typeof parsed.id === "string" ? parsed.id : `outline-${Date.now()}`,
+        version:
+          typeof parsed.version === "string" && parsed.version.trim()
+            ? parsed.version
+            : OUTLINE_FORMAT_VERSION,
+        id: typeof parsed.id === "string" && parsed.id.trim() ? parsed.id : `outline-${now}`,
         title: typeof parsed.title === "string" ? parsed.title : fallbackTitle,
         defaultView: parsed.defaultView === "board" ? "board" : "bullets",
-        createdAt: parsed.createdAt,
-        updatedAt: parsed.updatedAt,
+        createdAt,
+        updatedAt,
         ...(docBindings && Object.keys(docBindings).length > 0 ? { docBindings } : {}),
         ...(nodeEvidence && Object.keys(nodeEvidence).length > 0 ? { nodeEvidence } : {}),
-        rootNodes: parsed.rootNodes,
+        rootNodes: normalizeOutlineNodes(parsed.rootNodes),
       };
     }
   } catch {
     // Fallback to single-bullet outline if file is empty or malformed
   }
   return {
-    version: 1,
-    id: `outline-${Date.now()}`,
+    version: OUTLINE_FORMAT_VERSION,
+    id: `outline-${now}`,
     title: fallbackTitle,
     defaultView: "bullets",
+    createdAt: now,
+    updatedAt: now,
     rootNodes: [
       {
         id: "node-1",
@@ -74,7 +146,17 @@ export function parseOutlineJson(raw: string, fallbackTitle: string): OutlineFil
 }
 
 export function serializeOutlineJson(payload: OutlineFilePayload): string {
-  return JSON.stringify(payload, null, 2);
+  const now = Date.now();
+  const createdAt = normalizeEpochMs(payload.createdAt, now);
+  const updatedAt = normalizeEpochMs(payload.updatedAt, createdAt);
+  const normalized: OutlineFilePayload = {
+    ...payload,
+    version: OUTLINE_FORMAT_VERSION,
+    createdAt,
+    updatedAt,
+    rootNodes: normalizeOutlineNodes(Array.isArray(payload.rootNodes) ? payload.rootNodes : []),
+  };
+  return JSON.stringify(normalized, null, 2);
 }
 
 function randomNodeId(): string {
@@ -89,17 +171,17 @@ function randomNodeId(): string {
  * (제목을 첫 불릿에 한 번 더 넣거나 안내 문구를 실제 내용으로 넣지 않는다 — 지우는 일만 늘어난다.)
  */
 export function createDefaultOutlineJson(title: string): string {
-  const now = new Date().toISOString();
+  const now = Date.now();
   const payload: OutlineFilePayload = {
-    version: 1,
-    id: `outline-${Date.now().toString(36)}`,
+    version: OUTLINE_FORMAT_VERSION,
+    id: `outline-${now.toString(36)}`,
     title,
     defaultView: "bullets",
     createdAt: now,
     updatedAt: now,
     rootNodes: [{ id: randomNodeId(), text: "", isFolded: false, children: [] }],
   };
-  return JSON.stringify(payload, null, 2);
+  return serializeOutlineJson(payload);
 }
 
 export function isOutlinePath(path: string): boolean {

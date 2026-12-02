@@ -508,6 +508,65 @@ describe("Bidirectional .outline <-> .vdoc (WYSIWYM <-> WYSIWYG) Sync Engine", (
     }
   });
 
+  it("keeps consecutive AI-created docs inside the active Tab Group and updates only the right Pair slot without splitting panes", () => {
+    const vault = new MemoryVaultAdapter({ persistDebounceMs: 0 });
+    const outlinePath = "01. Docs/master.outline";
+    const pdfPath = "01. Docs/ref.md";
+    const d1 = "01. Docs/doc1.vdoc";
+    const d2 = "01. Docs/doc2.vdoc";
+    const d3 = "01. Docs/doc3.vdoc";
+
+    vault.createFile(
+      outlinePath,
+      serializeOutlineJson({ version: 1, id: "ol-ai", title: "Master", defaultView: "bullets", rootNodes: [], updatedAt: "" })
+    );
+    vault.createFile(pdfPath, "# ref");
+    vault.createFile(d1, serializeVDocJson(createSampleProposalVDoc()));
+    vault.createFile(d2, serializeVDocJson(createSampleProposalVDoc()));
+    vault.createFile(d3, serializeVDocJson(createSampleProposalVDoc()));
+
+    const runtime = createIdeWorkbenchRuntime({
+      persist: false,
+      mode: "memory",
+      vaultAdapter: vault,
+    });
+
+    try {
+      // Initial pair inside Group 1: Left = outlinePath, Right = pdfPath
+      runtime.openVaultFile(outlinePath, "current");
+      const outlineTab = runtime.layout.getState().getActiveTab()!;
+      runtime.openFileInPairTabGroup(pdfPath, { sourceTabId: outlineTab.id, sourcePath: outlinePath });
+
+      // Consecutive opens with targetSide: "right" (even without explicit sourcePath on d2/d3)
+      runtime.openFileInPairTabGroup(d1, { sourcePath: outlinePath, targetSide: "right" });
+      runtime.openFileInPairTabGroup(d2, { targetSide: "right" });
+      runtime.openFileInPairTabGroup(d3, { targetSide: "right" });
+
+      const state = runtime.layout.getState();
+      assert.equal(state.getGroupCount(), 1, "must stay 1 physical pane");
+      const pane = getAllGroups(state.root)[0];
+      const groupId = pane.tabs.find((t) => t.id === outlineTab.id)?.tabGroupId;
+      assert.ok(groupId);
+
+      const groupTabs = pane.tabs.filter((t) => t.tabGroupId === groupId);
+      assert.deepEqual(
+        new Set(groupTabs.map((t) => t.resourceId)),
+        new Set([outlinePath, pdfPath, d1, d2, d3])
+      );
+
+      const pair = state.tabGroups[groupId]?.pair;
+      assert.ok(pair);
+      assert.equal(pair.leftTabId, outlineTab.id, "left Pair slot must remain on the outline");
+      assert.equal(
+        pane.tabs.find((t) => t.id === pair.rightTabId)?.resourceId,
+        d3,
+        "right Pair slot must display the latest generated doc"
+      );
+    } finally {
+      runtime.dispose();
+    }
+  });
+
   it("ignores UI-only isFolded toggles and preserves rich A4 blocks (hero, columns-grid h3, horizontal-header table, non-CTA link-card, fixed frames) on sync", () => {
     const vault = new MemoryVaultAdapter({ persistDebounceMs: 0 });
     const vdocPath = "01. Architecture/00. System-Proposal.vdoc";

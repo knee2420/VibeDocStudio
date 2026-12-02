@@ -59,6 +59,7 @@ import {
   parseOutlineJson,
   readVaultEvidenceSettings,
   resolveActiveStyleEntry,
+  serializeOutlineJson,
 } from "@vibe/vault-formats";
 import { createVaultOutlineFiles } from "../model/outlineFileHost";
 import { renderOutlineInlineMarkdown } from "./outlineLiveRenderer";
@@ -137,8 +138,9 @@ export function createOutlineFileSession(
   };
 
   const write = (next: OutlineFilePayload) => {
-    const text = JSON.stringify(next, null, 2);
+    const text = serializeOutlineJson(next);
     // 먼저 기억해 두어야, 쓰기가 일으키는 modify 알림에서 읽은 원문이 같다고 판단된다.
+    // 또한 `next.rootNodes` 참조를 유지해야 @vibe/outliner 가 외부 변경으로 오인해 undo 히스토리를 버리지 않는다.
     lastRaw = text;
     payload = next;
     vault.write(path, text);

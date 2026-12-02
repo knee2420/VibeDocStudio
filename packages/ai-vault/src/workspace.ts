@@ -95,6 +95,11 @@ export interface V2AiWorkspaceDeps {
   /** 경로별 `.vdoc` 캐시 (편집기와 같은 것) — 컨텍스트 · 도구가 다시 파싱하지 않는다. */
   readonly docs?: VDocStore;
   readonly openVaultFile: (path: string, mode?: "current" | "new-tab" | "split-right") => void;
+  /** AI가 문서를 생성·열기할 때 물리 분할 대신 현재 작업 중인 탭 그룹에 합류시키고 Pair 슬롯에 띄운다. */
+  readonly openFileInPairTabGroup?: (
+    path: string,
+    options?: { readonly sourcePath?: string; readonly targetSide?: "left" | "right" }
+  ) => void;
   /** 통일 `<<resource:...>>` 태그를 페어 탭으로 열고 정확히 하이라이팅한다. */
   readonly revealResource?: (rawTag: string, sourcePath?: string) => boolean;
   /** PDF/이미지 자료 화면 위에 AI 근거·주의·질문 마킹을 직접 표시한다. */
@@ -592,6 +597,17 @@ export function createV2AiWorkspace(deps: V2AiWorkspaceDeps): V2AiWorkspace {
 
   /** 뒤 세션이 열려던 파일 — 그 세션을 열 때 연다 */
   const OPEN_HINT = "@open";
+  const openInCurrentGroupRight = (path: string, sourcePath?: string) => {
+    if (deps.openFileInPairTabGroup) {
+      deps.openFileInPairTabGroup(path, {
+        sourcePath: sourcePath ?? activeTabPath() ?? undefined,
+        targetSide: "right",
+      });
+    } else {
+      deps.openVaultFile(path, "new-tab");
+    }
+  };
+
   /** dc_new 결과에 경로가 없을 때, 곧 밖에서 생기는 .vdoc 을 그 세션의 초안으로 본다 */
   let awaitingDraft: { key: string; until: number } | null = null;
   const adopt = (target: string, action: string, key: string) => {
@@ -609,7 +625,8 @@ export function createV2AiWorkspace(deps: V2AiWorkspaceDeps): V2AiWorkspace {
       if (activeTabPath() === target) return;
       if (deps.vault.exists(target)) {
         if (isMain) lastDocPath = target;
-        deps.openVaultFile(target, action === "new" ? "new-tab" : "current");
+        if (action === "new") openInCurrentGroupRight(target);
+        else deps.openVaultFile(target, "current");
         deps.pushLog("ok", `agent ${action === "new" ? "draft" : "target"} -> ${target}`);
       } else if (tries++ < 25) {
         setTimeout(open, 400); // 볼트 감시(SSE)가 새 파일을 아직 못 받았다
@@ -764,7 +781,7 @@ export function createV2AiWorkspace(deps: V2AiWorkspaceDeps): V2AiWorkspace {
       ui.setSelection(path, items, items[0]?.id ?? null);
       if (items[0]) ui.requestScrollTo(path, items[0].id, items[0].pageId ?? undefined);
     },
-    openPath: (path) => deps.openVaultFile(path, "split-right"),
+    openPath: (path, sourcePath) => openInCurrentGroupRight(path, sourcePath),
     revealResource: (rawTag, sourcePath) =>
       deps.revealResource ? deps.revealResource(rawTag, sourcePath ?? activeTabPath() ?? undefined) : false,
     markResource: deps.markResource,
@@ -933,9 +950,9 @@ export function createV2AiWorkspace(deps: V2AiWorkspaceDeps): V2AiWorkspace {
       deps.vault.subscribe((ev) => {
         const paths =
           ev.type === "create" ? [ev.node.path]
-          : ev.type === "modify" || ev.type === "delete" ? [ev.path]
-          : ev.type === "rename" ? [ev.oldPath, ev.newPath]
-          : ["*"];
+            : ev.type === "modify" || ev.type === "delete" ? [ev.path]
+              : ev.type === "rename" ? [ev.oldPath, ev.newPath]
+                : ["*"];
         const sources = new Set(decks.store.getState().decks.flatMap((d) => d.sourceVaultPaths));
         const touched = paths.some((p) => p === "*" || isKdeckPath(p) || sources.has(p));
         if (!touched || deckRescan) return;
@@ -1407,7 +1424,10 @@ export function createV2AiWorkspace(deps: V2AiWorkspaceDeps): V2AiWorkspace {
     if (!last) return;
     if (last.tool === OPEN_HINT) {
       const path = typeof last.args.path === "string" ? last.args.path : "";
-      if (path && deps.vault.exists(path)) deps.openVaultFile(path, last.args.mode === "new-tab" ? "new-tab" : "current");
+      if (path && deps.vault.exists(path)) {
+        if (last.args.mode === "new-tab") openInCurrentGroupRight(path);
+        else deps.openVaultFile(path, "current");
+      }
       return;
     }
     const tool = runtime.tools.get(last.tool);

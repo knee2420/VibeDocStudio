@@ -155,7 +155,7 @@ export interface V2ToolHost {
   /** 캔버스 여러 개 선택 · 첫 항목으로 이동 (canvas.select) */
   revealSelection(path: string, items: readonly { id: string; kind: "slot" | "block"; blockId: string | null; pageId: string | null }[]): void;
   /** 탭 열기 (references.open) */
-  openPath(path: string): void;
+  openPath(path: string, sourcePath?: string): void;
   /** 통일 리소스 태그(`<<resource:...>>`) 페어 탭 오픈 · 하이라이팅 (resource.reveal) */
   revealResource?(rawTag: string, sourcePath?: string): boolean;
   /** PDF/이미지 자료 화면 위에 AI 근거·주의·질문 마킹 오버레이 표시 (resource.mark) */
@@ -864,7 +864,7 @@ export function createV2Tools(env: V2AiEnv, host: V2ToolHost): WorkspaceTool<any
         if (live) {
           live.selectNodes(ids, Boolean(args.zoom));
         } else {
-          host.openPath(targetPath);
+          host.openPath(targetPath, env.activeTabPath() ?? undefined);
           requestOutlineReveal(targetPath, ids[0], { zoom: Boolean(args.zoom) });
         }
         return { path: targetPath, selectedNodeIds: ids };
@@ -1260,7 +1260,7 @@ export function createV2Tools(env: V2AiEnv, host: V2ToolHost): WorkspaceTool<any
           env.vault,
           targetPath,
           docNodeId,
-          args?.open === false ? undefined : (p: string) => host.openPath(p)
+          args?.open === false ? undefined : (p: string) => host.openPath(p, targetPath)
         );
         if (!res) throw new Error("컴파일 결과가 없습니다 (읽기 전용 볼트이거나 지시어를 해석하지 못했습니다).");
         const doc = readVDoc(env, res.vdocPath);
@@ -1336,7 +1336,7 @@ export function createV2Tools(env: V2AiEnv, host: V2ToolHost): WorkspaceTool<any
           ? host.revealResource(normalized, env.activeTabPath() ?? undefined)
           : false;
         if (!opened && !parsed.isWebUrl && env.vault.exists(parsed.target)) {
-          host.openPath(parsed.target);
+          host.openPath(parsed.target, env.activeTabPath() ?? undefined);
         }
         return {
           ok: true,
@@ -1549,7 +1549,7 @@ export function createV2Tools(env: V2AiEnv, host: V2ToolHost): WorkspaceTool<any
       run: (args: { refId: string }) => {
         const ref = listReferences(env).find((r) => r.refId === args.refId || r.path === args.refId);
         if (!ref) throw new Error(`볼트에 없는 레퍼런스입니다: ${args.refId}`);
-        host.openPath(ref.path);
+        host.openPath(ref.path, env.activeTabPath() ?? undefined);
         return { opened: ref.path };
       },
     },

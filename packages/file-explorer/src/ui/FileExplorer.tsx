@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { intentFromModifiers } from "@vibe/selection-core";
 import {
@@ -29,7 +29,6 @@ import {
   dirname,
   getObsidianDisplayName,
   isClipBundlePath,
-  isProjectFolderPath,
   stem,
   type VaultFileNode,
   type VaultPort,
@@ -75,6 +74,8 @@ export interface ExplorerCustomContextAction {
   readonly label: string;
   readonly icon?: React.ReactNode;
   readonly targetKinds: readonly ("file" | "folder" | "root")[];
+  /** Optional placement group (`"create"` places the action inside the "새로 만들기" submenu). */
+  readonly group?: "default" | "create";
   readonly when?: (path: string, kind: "file" | "folder" | "root") => boolean;
   readonly onSelect: (path: string, kind: "file" | "folder" | "root") => void;
 }
@@ -240,7 +241,6 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   customContextActions,
   resolveFilePresentation,
   resolveFolderPresentation,
-  onToggleProjectFolder,
   onOpenFile,
   onCopyPath,
   onRevealInOsExplorer,
@@ -271,6 +271,9 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<ExplorerContextMenuTarget | null>(null);
+  const [contextMenuPos, setContextMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [createSubmenuOpen, setCreateSubmenuOpen] = useState(false);
+  const [createSubmenuPos, setCreateSubmenuPos] = useState<{ left: number; top: number } | null>(null);
   const [dragPaths, setDragPaths] = useState<string[]>([]);
   const [dropTargetFolder, setDropTargetFolder] = useState<string | null>(null);
   const [hoveredPath, setHoveredPath] = useState<string | null>(null);
@@ -281,6 +284,95 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const fileMenuRef = useRef<HTMLDivElement>(null);
   const folderMenuRef = useRef<HTMLDivElement>(null);
   const sortBtnRef = useRef<HTMLDivElement>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
+  const createTriggerRef = useRef<HTMLButtonElement>(null);
+  const createSubmenuRef = useRef<HTMLDivElement>(null);
+  const createSubmenuCloseTimerRef = useRef<number | null>(null);
+
+  const clearCreateSubmenuTimer = () => {
+    if (createSubmenuCloseTimerRef.current !== null) {
+      window.clearTimeout(createSubmenuCloseTimerRef.current);
+      createSubmenuCloseTimerRef.current = null;
+    }
+  };
+
+  const openCreateSubmenu = () => {
+    clearCreateSubmenuTimer();
+    setCreateSubmenuOpen(true);
+  };
+
+  const scheduleCloseCreateSubmenu = () => {
+    clearCreateSubmenuTimer();
+    createSubmenuCloseTimerRef.current = window.setTimeout(() => {
+      createSubmenuCloseTimerRef.current = null;
+      setCreateSubmenuOpen(false);
+    }, 140);
+  };
+
+  useLayoutEffect(() => {
+    clearCreateSubmenuTimer();
+    setCreateSubmenuOpen(false);
+    setCreateSubmenuPos(null);
+    if (!contextMenu) {
+      setContextMenuPos(null);
+      return;
+    }
+    const el = contextMenuRef.current;
+    if (!el) return;
+
+    const margin = 8;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const rect = el.getBoundingClientRect();
+
+    let left = contextMenu.x;
+    if (left + rect.width + margin > vw) {
+      left = Math.max(margin, vw - rect.width - margin);
+    }
+    left = Math.max(margin, left);
+
+    let top = contextMenu.y;
+    if (top + rect.height + margin > vh) {
+      const flippedTop = contextMenu.y - rect.height;
+      top =
+        flippedTop >= margin
+          ? flippedTop
+          : Math.max(margin, vh - rect.height - margin);
+    }
+    top = Math.max(margin, top);
+
+    setContextMenuPos({ left, top });
+  }, [contextMenu]);
+
+  useLayoutEffect(() => {
+    if (!contextMenu || !createSubmenuOpen) {
+      setCreateSubmenuPos(null);
+      return;
+    }
+    const triggerEl = createTriggerRef.current;
+    const subEl = createSubmenuRef.current;
+    if (!triggerEl || !subEl) return;
+
+    const margin = 8;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const menuRect = contextMenuRef.current?.getBoundingClientRect() ?? triggerEl.getBoundingClientRect();
+    const triggerRect = triggerEl.getBoundingClientRect();
+    const subRect = subEl.getBoundingClientRect();
+
+    let left = menuRect.right - 2;
+    if (left + subRect.width + margin > vw) {
+      left = Math.max(margin, menuRect.left - subRect.width + 2);
+    }
+
+    let top = triggerRect.top - 4;
+    if (top + subRect.height + margin > vh) {
+      top = Math.max(margin, vh - subRect.height - margin);
+    }
+    top = Math.max(margin, top);
+
+    setCreateSubmenuPos({ left, top });
+  }, [contextMenu, contextMenuPos, createSubmenuOpen]);
 
   const clearSpringTimer = () => {
     if (springTimerRef.current !== null) {
@@ -318,6 +410,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       window.removeEventListener("mousedown", onGlobalPointerDown);
       window.removeEventListener("keydown", onGlobalKeyDown);
       clearSpringTimer();
+      clearCreateSubmenuTimer();
     };
   }, [contextMenu, fileMenuOpen, folderMenuOpen, sortMenuOpen]);
 
@@ -1066,59 +1159,309 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       )}
 
       {/* Obsidian Context Menu */}
-      {contextMenu && (
-        <div
-          role="menu"
-          onMouseDown={(e) => e.stopPropagation()}
-          className="fixed z-50 min-w-[196px] rounded-md border border-[var(--obs-border,#363636)] bg-[var(--obs-bg-primary,#1e1e1e)] p-1 text-[12px] text-[var(--obs-text-normal,#dadada)] shadow-2xl"
-          style={{
-            left: Math.min(contextMenu.x, window.innerWidth - 210),
-            top: Math.min(contextMenu.y, window.innerHeight - 260),
-          }}
-        >
-          {contextMenu.kind === "file" && (
-            <>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onOpenFile?.(contextMenu.path, "new-tab");
-                  setContextMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
-              >
-                <FilePlus2 className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
-                <span>Open in new tab</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onOpenFile?.(contextMenu.path, "split-right");
-                  setContextMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
-              >
-                <Columns2 className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
-                <span>Open to the right</span>
-              </button>
-              <div className="my-1 h-px bg-[var(--obs-border-subtle,#2d2d2d)]" />
-            </>
-          )}
+      {contextMenu &&
+        (() => {
+          const showCreateSubmenu =
+            contextMenu.kind === "folder" || contextMenu.kind === "root";
+          const matchingCustomActions = (customContextActions ?? []).filter(
+            (act) =>
+              act.targetKinds.includes(contextMenu.kind) &&
+              (!act.when || act.when(contextMenu.path, contextMenu.kind))
+          );
+          const topCustomActions = matchingCustomActions.filter(
+            (act) => !showCreateSubmenu || act.group !== "create"
+          );
+          const createCustomActions = showCreateSubmenu
+            ? matchingCustomActions.filter((act) => act.group === "create")
+            : [];
+          const hasCreateFileSection =
+            effectiveFileSchemas.length > 0 || createCustomActions.length > 0;
 
-          {customContextActions &&
-            (() => {
-              const matching = customContextActions.filter(
-                (act) =>
-                  act.targetKinds.includes(contextMenu.kind) &&
-                  (!act.when || act.when(contextMenu.path, contextMenu.kind))
-              );
-              if (matching.length === 0) return null;
-              return (
-                <>
-                  {matching.map((act) => (
+          return (
+            <>
+              <div
+                ref={contextMenuRef}
+                role="menu"
+                onMouseDown={(e) => e.stopPropagation()}
+                className="fixed z-50 max-h-[calc(100vh-16px)] min-w-[196px] overflow-y-auto rounded-md border border-[var(--obs-border,#363636)] bg-[var(--obs-bg-primary,#1e1e1e)] p-1 text-[12px] text-[var(--obs-text-normal,#dadada)] shadow-2xl"
+                style={{
+                  left:
+                    contextMenuPos?.left ??
+                    Math.max(8, Math.min(contextMenu.x, window.innerWidth - 210)),
+                  top:
+                    contextMenuPos?.top ??
+                    Math.max(8, Math.min(contextMenu.y, window.innerHeight - 260)),
+                }}
+              >
+                {contextMenu.kind === "file" && (
+                  <>
                     <button
-                      key={`ctx-custom-${act.id}`}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onOpenFile?.(contextMenu.path, "new-tab");
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
+                    >
+                      <FilePlus2 className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
+                      <span>Open in new tab</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onOpenFile?.(contextMenu.path, "split-right");
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
+                    >
+                      <Columns2 className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
+                      <span>Open to the right</span>
+                    </button>
+                    <div className="my-1 h-px bg-[var(--obs-border-subtle,#2d2d2d)]" />
+                  </>
+                )}
+
+                {topCustomActions.length > 0 && (
+                  <>
+                    {topCustomActions.map((act) => (
+                      <button
+                        key={`ctx-custom-${act.id}`}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          act.onSelect(contextMenu.path, contextMenu.kind);
+                          setContextMenu(null);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
+                      >
+                        {act.icon && (
+                          <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                            {act.icon}
+                          </span>
+                        )}
+                        <span>{act.label}</span>
+                      </button>
+                    ))}
+                    <div className="my-1 h-px bg-[var(--obs-border-subtle,#2d2d2d)]" />
+                  </>
+                )}
+
+                {showCreateSubmenu && (
+                  <>
+                    <button
+                      ref={createTriggerRef}
+                      type="button"
+                      role="menuitem"
+                      aria-haspopup="menu"
+                      aria-expanded={createSubmenuOpen}
+                      onMouseEnter={openCreateSubmenu}
+                      onMouseLeave={scheduleCloseCreateSubmenu}
+                      onClick={() => {
+                        clearCreateSubmenuTimer();
+                        setCreateSubmenuOpen((v) => !v);
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))] ${
+                        createSubmenuOpen
+                          ? "bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
+                          : ""
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <FilePlus2 className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
+                        <span>새로 만들기</span>
+                      </span>
+                      <ChevronRight className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
+                    </button>
+                    {contextMenu.kind === "folder" && (
+                      <>
+                        <div className="my-1 h-px bg-[var(--obs-border-subtle,#2d2d2d)]" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            store.getState().expandFolderSubtree(contextMenu.path, true);
+                            setContextMenu(null);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
+                        >
+                          <ChevronsUpDown className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
+                          <span>Expand subtree</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            store.getState().expandFolderSubtree(contextMenu.path, false);
+                            setContextMenu(null);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
+                        >
+                          <ChevronsDownUp className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
+                          <span>Collapse subtree</span>
+                        </button>
+                      </>
+                    )}
+                    {contextMenu.kind === "root" && (
+                      <>
+                        <div className="my-1 h-px bg-[var(--obs-border-subtle,#2d2d2d)]" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            store.getState().toggleExpandCollapseAll();
+                            setContextMenu(null);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
+                        >
+                          <ChevronsDownUp className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
+                          <span>{hasAnyExpandedFolder ? "Collapse all" : "Expand all"}</span>
+                        </button>
+                        {onRevealInOsExplorer && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              onRevealInOsExplorer("");
+                              setContextMenu(null);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
+                            <span>Reveal in File Explorer</span>
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </>
+                )}
+
+                {contextMenu.kind !== "root" && (
+                  <>
+                    <div className="my-1 h-px bg-[var(--obs-border-subtle,#2d2d2d)]" />
+                    {onRevealInOsExplorer && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          onRevealInOsExplorer(contextMenu.path);
+                          setContextMenu(null);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
+                      >
+                        <FolderOpen className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
+                        <span>Reveal in File Explorer</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        store.getState().duplicatePaths(activeContextPaths());
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
+                    >
+                      <Copy className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
+                      <span>Make a copy</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        store.getState().startRename(contextMenu.path);
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Pencil className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
+                        <span>Rename</span>
+                      </span>
+                      <span className="text-[10px] text-[var(--obs-text-faint,#666666)]">F2</span>
+                    </button>
+                    {onCopyPath && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          onCopyPath(contextMenu.path);
+                          setContextMenu(null);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
+                      >
+                        <Copy className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
+                        <span>Copy vault path</span>
+                      </button>
+                    )}
+                    <div className="my-1 h-px bg-[var(--obs-border-subtle,#2d2d2d)]" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        store.getState().deletePaths(activeContextPaths());
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[var(--obs-danger,#fb464c)] hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>
+                          Delete
+                          {activeContextPaths().length > 1
+                            ? ` (${activeContextPaths().length})`
+                            : ""}
+                        </span>
+                      </span>
+                      <span className="text-[10px] opacity-70">Del</span>
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {showCreateSubmenu && createSubmenuOpen && (
+                <div
+                  ref={createSubmenuRef}
+                  role="menu"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onMouseEnter={openCreateSubmenu}
+                  onMouseLeave={scheduleCloseCreateSubmenu}
+                  className="fixed z-[51] max-h-[calc(100vh-16px)] min-w-[200px] overflow-y-auto rounded-md border border-[var(--obs-border,#363636)] bg-[var(--obs-bg-primary,#1e1e1e)] p-1 text-[12px] text-[var(--obs-text-normal,#dadada)] shadow-2xl"
+                  style={{
+                    left:
+                      createSubmenuPos?.left ??
+                      Math.max(
+                        8,
+                        Math.min((contextMenuPos?.left ?? contextMenu.x) + 194, window.innerWidth - 216)
+                      ),
+                    top:
+                      createSubmenuPos?.top ??
+                      Math.max(8, Math.min(contextMenuPos?.top ?? contextMenu.y, window.innerHeight - 260)),
+                  }}
+                >
+                  {effectiveFileSchemas.map((schema) => (
+                    <button
+                      key={`ctx-file-${schema.id}`}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        handleCreateFileBySchema(schema, contextMenu.path);
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
+                    >
+                      <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                        {schema.icon ?? (
+                          <FilePlus2 className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
+                        )}
+                      </span>
+                      <span>{schema.label}</span>
+                    </button>
+                  ))}
+                  {createCustomActions.map((act) => (
+                    <button
+                      key={`ctx-create-custom-${act.id}`}
                       type="button"
                       role="menuitem"
                       onClick={() => {
@@ -1135,221 +1478,33 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       <span>{act.label}</span>
                     </button>
                   ))}
-                  <div className="my-1 h-px bg-[var(--obs-border-subtle,#2d2d2d)]" />
-                </>
-              );
-            })()}
-
-          {(contextMenu.kind === "folder" || contextMenu.kind === "root") && (
-            <>
-              {effectiveFileSchemas.map((schema) => (
-                <button
-                  key={`ctx-file-${schema.id}`}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    handleCreateFileBySchema(schema, contextMenu.path);
-                    setContextMenu(null);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
-                >
-                  <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                    {schema.icon ?? (
-                      <FilePlus2 className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
-                    )}
-                  </span>
-                  <span>{schema.label}</span>
-                </button>
-              ))}
-              {effectiveFolderSchemas.map((schema) => (
-                <button
-                  key={`ctx-folder-${schema.id}`}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    handleCreateFolderBySchema(schema, contextMenu.path);
-                    setContextMenu(null);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
-                >
-                  <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                    {schema.icon ?? (
-                      <FolderPlus className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
-                    )}
-                  </span>
-                  <span>{schema.label}</span>
-                </button>
-              ))}
-              {contextMenu.kind === "folder" && (
-                <>
-                  <div className="my-1 h-px bg-[var(--obs-border-subtle,#2d2d2d)]" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      const res = store.getState().toggleProjectFolder(contextMenu.path);
-                      if (res.ok && res.oldPath && res.newPath && res.isProject !== undefined) {
-                        onToggleProjectFolder?.({
-                          oldPath: res.oldPath,
-                          newPath: res.newPath,
-                          isProject: res.isProject,
-                        });
-                      }
-                      setContextMenu(null);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
-                  >
-                    <FolderKanban className="h-3.5 w-3.5 text-[#a68af9]" />
-                    <span>
-                      {isProjectFolderPath(contextMenu.path)
-                        ? "일반 폴더로 전환"
-                        : "프로젝트 폴더로 전환 (.vproj)"}
-                    </span>
-                  </button>
-                  <div className="my-1 h-px bg-[var(--obs-border-subtle,#2d2d2d)]" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      store.getState().expandFolderSubtree(contextMenu.path, true);
-                      setContextMenu(null);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
-                  >
-                    <ChevronsUpDown className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
-                    <span>Expand subtree</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      store.getState().expandFolderSubtree(contextMenu.path, false);
-                      setContextMenu(null);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
-                  >
-                    <ChevronsDownUp className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
-                    <span>Collapse subtree</span>
-                  </button>
-                </>
-              )}
-              {contextMenu.kind === "root" && (
-                <>
-                  <div className="my-1 h-px bg-[var(--obs-border-subtle,#2d2d2d)]" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      store.getState().toggleExpandCollapseAll();
-                      setContextMenu(null);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
-                  >
-                    <ChevronsDownUp className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
-                    <span>{hasAnyExpandedFolder ? "Collapse all" : "Expand all"}</span>
-                  </button>
-                  {onRevealInOsExplorer && (
+                  {hasCreateFileSection && effectiveFolderSchemas.length > 0 && (
+                    <div className="my-1 h-px bg-[var(--obs-border-subtle,#2d2d2d)]" />
+                  )}
+                  {effectiveFolderSchemas.map((schema) => (
                     <button
+                      key={`ctx-folder-${schema.id}`}
                       type="button"
                       role="menuitem"
                       onClick={() => {
-                        onRevealInOsExplorer("");
+                        handleCreateFolderBySchema(schema, contextMenu.path);
                         setContextMenu(null);
                       }}
                       className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
                     >
-                      <FolderOpen className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
-                      <span>Reveal in File Explorer</span>
+                      <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                        {schema.icon ?? (
+                          <FolderPlus className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
+                        )}
+                      </span>
+                      <span>{schema.label}</span>
                     </button>
-                  )}
-                </>
+                  ))}
+                </div>
               )}
             </>
-          )}
-
-          {contextMenu.kind !== "root" && (
-            <>
-              <div className="my-1 h-px bg-[var(--obs-border-subtle,#2d2d2d)]" />
-              {onRevealInOsExplorer && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    onRevealInOsExplorer(contextMenu.path);
-                    setContextMenu(null);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
-                >
-                  <FolderOpen className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
-                  <span>Reveal in File Explorer</span>
-                </button>
-              )}
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  store.getState().duplicatePaths(activeContextPaths());
-                  setContextMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
-              >
-                <Copy className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
-                <span>Make a copy</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  store.getState().startRename(contextMenu.path);
-                  setContextMenu(null);
-                }}
-                className="flex w-full items-center justify-between gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
-              >
-                <span className="flex items-center gap-2">
-                  <Pencil className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
-                  <span>Rename</span>
-                </span>
-                <span className="text-[10px] text-[var(--obs-text-faint,#666666)]">F2</span>
-              </button>
-              {onCopyPath && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    onCopyPath(contextMenu.path);
-                    setContextMenu(null);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
-                >
-                  <Copy className="h-3.5 w-3.5 text-[var(--obs-text-muted,#b3b3b3)]" />
-                  <span>Copy vault path</span>
-                </button>
-              )}
-              <div className="my-1 h-px bg-[var(--obs-border-subtle,#2d2d2d)]" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  store.getState().deletePaths(activeContextPaths());
-                  setContextMenu(null);
-                }}
-                className="flex w-full items-center justify-between gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[var(--obs-danger,#fb464c)] hover:bg-[var(--obs-bg-hover,rgba(255,255,255,0.067))]"
-              >
-                <span className="flex items-center gap-2">
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>
-                    Delete
-                    {activeContextPaths().length > 1
-                      ? ` (${activeContextPaths().length})`
-                      : ""}
-                  </span>
-                </span>
-                <span className="text-[10px] opacity-70">Del</span>
-              </button>
-            </>
-          )}
-        </div>
-      )}
+          );
+        })()}
     </div>
   );
 };

@@ -576,6 +576,33 @@ function inlineNodes(
           />
         );
         last = match.index! + token.length + attached.consumed;
+      } else if (/^https?:\/\//i.test(href)) {
+        parts.push(
+          <a
+            key={key++}
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={href}
+            className="text-blue-700 underline decoration-blue-400/70 underline-offset-2 transition-colors hover:text-blue-900 hover:decoration-blue-700 cursor-pointer"
+          >
+            {label}
+          </a>
+        );
+        last = match.index! + token.length;
+      } else if (/^vault:\/\//i.test(href) && openResource) {
+        parts.push(
+          <button
+            key={key++}
+            type="button"
+            onClick={() => openResource(`<<resource: ${href}>>`)}
+            title={`클릭 시 워크벤치에서 열기 · ${href}`}
+            className="text-blue-700 underline decoration-dotted underline-offset-2 transition-colors hover:text-blue-900 hover:decoration-solid cursor-pointer"
+          >
+            {label}
+          </button>
+        );
+        last = match.index! + token.length;
       } else {
         parts.push(
           <span key={key++} className="text-blue-700 underline decoration-dotted" title={href}>

@@ -746,15 +746,15 @@ class OutlineTools:
             read_paths=read_paths,
             enforce_reads=self._enforce_reads,
         )
-        now_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        now_ms = int(time.time() * 1000)
         doc_title = (title or "").strip() or target.stem
         payload = {
-            "version": 1,
-            "id": f"outline-{int(time.time() * 1000)}-{uuid.uuid4().hex[:4]}",
+            "version": "1.0.0",
+            "id": f"outline-{now_ms}-{uuid.uuid4().hex[:4]}",
             "title": doc_title,
             "defaultView": "bullets",
-            "createdAt": now_iso,
-            "updatedAt": now_iso,
+            "createdAt": now_ms,
+            "updatedAt": now_ms,
             "rootNodes": nodes,
         }
         _atomic_write_text(target, json.dumps(payload, ensure_ascii=False, indent=2))
