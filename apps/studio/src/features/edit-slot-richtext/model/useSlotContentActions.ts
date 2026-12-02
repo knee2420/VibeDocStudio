@@ -27,7 +27,7 @@ export function useSlotContentActions() {
           const fill = doc.slots[slotId]?.fill;
           return fill?.author === "ai" && next !== doc ? withSlotFill(next, slotId, { author: "human", at: new Date().toISOString() }) : next;
         },
-        { history: true, label: "슬롯 내용 수정", coalesceKey: `slot-content:${slotId}` }
+        { history: true, label: "칸 내용 수정", coalesceKey: `slot-content:${slotId}` }
       ),
 
     /** 사람이 내용을 확인했다 (AI 초안 → 검증됨). 다시 누르면 해제. */
@@ -39,20 +39,27 @@ export function useSlotContentActions() {
           const fill = slot.fill ?? { author: "human" as const, at: new Date().toISOString() };
           return withSlotFill(doc, slotId, { ...fill, verifiedAt: fill.verifiedAt ? undefined : new Date().toISOString() });
         },
-        { history: true, label: "슬롯 검증 표시" }
+        { history: true, label: "칸 확인 표시" }
       ),
 
     updateSlotConstraints: (slotId: string, constraints: Partial<SlotConstraints>) =>
       updateCurrentDoc(
         (doc) => patchSlotConstraints(doc, slotId, constraints),
-        { history: true, label: "슬롯 스타일 수정", coalesceKey: `slot-style:${slotId}` }
+        { history: true, label: "칸 서식 수정", coalesceKey: `slot-style:${slotId}` }
       ),
 
     /** 첫 편집 이전 원문으로 되돌린다. */
     resetSlotEdit: (slotId: string) =>
-      updateCurrentDoc((doc) => restoreSlotOriginal(doc, slotId), { history: true, label: "슬롯 원문 복원" }),
+      updateCurrentDoc((doc) => restoreSlotOriginal(doc, slotId), { history: true, label: "칸 원문 복원" }),
+
+    /** N5: 내보내기 전에 꼭 사람이 확인해야 하는 칸으로 지정 · 해제. */
+    toggleSlotMustReview: (slotId: string) =>
+      updateCurrentDoc(
+        (doc) => patchSlotConstraints(doc, slotId, { mustReview: !doc.slots[slotId]?.constraints?.mustReview }),
+        { history: true, label: "필수 확인 칸 지정 전환" }
+      ),
 
     toggleSlotLock: (slotId: string) =>
-      updateCurrentDoc((doc) => toggleSlotLockOp(doc, slotId), { history: true, label: "슬롯 잠금 전환" }),
+      updateCurrentDoc((doc) => toggleSlotLockOp(doc, slotId), { history: true, label: "칸 잠금 전환" }),
   };
 }

@@ -6,3 +6,5 @@ export type { SlotChangeReviewProps } from "./ui/SlotChangeReview";
 export { ProposalCandidateBar } from "./ui/ProposalCandidateBar";
 export type { ProposalCandidateBarProps } from "./ui/ProposalCandidateBar";
 export { diffBlocks, diffWords, mergeHunks } from "./lib/htmlDiff";
+export { computeImpact, describeImpact, evidenceCount } from "./lib/impact";
+export type { ChangeImpact } from "./lib/impact";

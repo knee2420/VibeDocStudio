@@ -11,9 +11,10 @@ import { collectDescendantIds, collectSubtreeIds, type OutlinerNode } from "@vib
  * 같이 걸러지고, 엘리먼트 안으로 줌하면 Documents & Pages 목록이 통째로 사라졌다.
  */
 
-/** 문서 · 페이지 컨테이너 행 (블록 · 슬롯을 가리키지 않는 행). */
+/** 문서 · 페이지 컨테이너 행 (블록 · 슬롯을 가리키지 않는 행). 참조(#참조) 노드나 대상 페이지가 없는 노드는 제외된다. */
 export function isPageTreeNode(node: OutlinerNode): boolean {
-  return node.zoomLevel === "document" || (node.zoomLevel === "page" && !node.targetBlockId && !node.targetSlotId);
+  if (node.provenanceSourceProjectId) return false;
+  return node.zoomLevel === "document" || (node.zoomLevel === "page" && Boolean(node.targetPageId) && !node.targetBlockId && !node.targetSlotId);
 }
 
 /** 페이지 안의 블록 · 구역 · 슬롯 행. */
@@ -170,7 +171,7 @@ export function outlineNodeTargetId(node: OutlinerNode): string {
   return node.targetSlotId || node.targetBlockId || node.targetPageId || node.nodeId;
 }
 
-/** 행의 선택 표시: `on` 선택됨 (#E5F4FF) · `child` 선택된 노드의 자손 (#F2F9FF, 피그마와 같다). */
+/** 행의 선택 표시: `on` 선택됨 (var(--vds-accent-soft)) · `child` 선택된 노드의 자손 (#F2F9FF, 피그마와 같다). */
 export type RowSelection = "on" | "child";
 
 /** 사이드바 · 캔버스 양쪽의 선택 상태. */

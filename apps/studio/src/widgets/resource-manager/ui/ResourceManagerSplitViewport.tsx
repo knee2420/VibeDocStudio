@@ -32,7 +32,7 @@ export const ResourceManagerSplitViewport: React.FC = () => {
         data-testid="rm-split-resize-handle"
         onMouseDown={onResizeStart}
         onDoubleClick={resetRmSplitWidth}
-        title={`드래그하여 리소스 매니저 너비 조절 · 더블클릭 시 기본 너비(${RM_SPLIT_WIDTH.default}px) 복원`}
+        title={`드래그하여 자료함 너비 조절 · 더블클릭 시 기본 너비(${RM_SPLIT_WIDTH.default}px) 복원`}
         className="absolute -left-1 top-0 bottom-0 w-2 hover:w-3 cursor-col-resize hover:bg-violet-400/40 active:bg-violet-600/60 transition-all z-30"
       />
 

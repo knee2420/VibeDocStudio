@@ -20,7 +20,8 @@ import { useKnowledgeDeckStore } from "@/entities/knowledge-deck";
 import { useResourceStore } from "@/entities/resource";
 import { useSlotSelectionStore } from "@/entities/slot";
 import { selectActiveDocument, useStudioDocumentStore } from "@/entities/vdoc-document";
-import { useProjectStore } from "@/entities/vdoc-project";
+import { selectPlaygroundProject, useProjectStore } from "@/entities/vdoc-project";
+import { usePlaygroundSettings } from "@/features/playground";
 import type { VDocDocument } from "@vibe/vdoc-schema";
 import { aiRuntime, composerController } from "@/shared/ai";
 
@@ -63,7 +64,12 @@ function scopeForSend(_text: string, contexts: ContextRef[]): ContextRef[] {
 
   const projectState = useProjectStore.getState();
   const activeProjectId = projectState.activeProjectId;
-  const projectDocIds = projectState.projects.find((p) => p.projectId === activeProjectId)?.docIds;
+  const workDocIds = projectState.projects.find((p) => p.projectId === activeProjectId)?.docIds;
+  // 플레이그라운드: 지금 그 안에서 작업 중이면 자기 문서는 쓰고, 프로젝트 쪽에서는 백데이터 제외가 꺼져 있을 때만 @지정으로 쓴다
+  const playgroundDocIds = selectPlaygroundProject(projectState)?.docIds ?? [];
+  const inPlayground = Boolean(currentDoc && playgroundDocIds.includes(currentDoc.docId));
+  const shareSandbox = inPlayground || !usePlaygroundSettings.getState().excludeFromBackdata;
+  const projectDocIds = workDocIds && (shareSandbox ? [...workDocIds, ...playgroundDocIds] : workDocIds);
   const isWorkspaceDoc = (id: string) =>
     (!projectDocIds || projectDocIds.includes(id)) && docState.docs.some((item) => item.docId === id);
 
@@ -156,9 +162,9 @@ function isPinned(ref: ContextRef): boolean {
 }
 
 const SUGGESTIONS: ComposerSuggestion[] = [
-  { label: "이 문서 구조를 요약하고 비어 있는 슬롯을 찾아줘", prompt: "이 문서 구조를 요약하고, 내용이 비어 있거나 부족한 슬롯을 찾아줘." },
-  { label: "선택한 슬롯을 백데이터 근거로 다시 써서 변경안으로 올려줘", prompt: "선택한 슬롯을 연결된 백데이터를 근거로 다시 써서 변경안으로 올려줘." },
-  { label: "결의사항 슬롯으로 이동해서 보여줘", prompt: "결의사항이나 결론에 해당하는 슬롯을 찾아서 캔버스에서 보여줘." },
+  { label: "이 문서를 요약하고 비어 있는 칸을 찾아줘", prompt: "이 문서 구조를 요약하고, 내용이 비어 있거나 부족한 슬롯을 찾아줘." },
+  { label: "고른 칸을 근거 자료로 다시 써서 제안해줘", prompt: "선택한 슬롯을 연결된 백데이터를 근거로 다시 써서 변경안으로 올려줘." },
+  { label: "결론이 적힌 칸으로 데려가줘", prompt: "결의사항이나 결론에 해당하는 슬롯을 찾아서 캔버스에서 보여줘." },
 ];
 
 function useEngineStatus() {

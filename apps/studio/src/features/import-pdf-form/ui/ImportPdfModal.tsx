@@ -309,9 +309,9 @@ export const ImportPdfModal: React.FC<ImportPdfModalProps> = ({
                   스캐폴딩 파이프라인 가동 중...
                 </span>
                 <span className="text-[11px] text-slate-500">
-                  {currentStep === 1 && "1/3단계: DocIR 구조·OCR 추출"}
-                  {currentStep === 2 && `2/3단계: 구조 검증 · VLM 재판독 (${fidelityMode} 모드)`}
-                  {currentStep === 3 && "3/3단계: .vdoc 컴파일 및 렌더링"}
+                  {currentStep === 1 && "1/3단계: 페이지 글자·표 읽기"}
+                  {currentStep === 2 && `2/3단계: 이상한 곳 다시 확인 (${fidelityMode} 모드)`}
+                  {currentStep === 3 && "3/3단계: 문서로 만들어 화면에 펼치기"}
                 </span>
               </div>
               <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">

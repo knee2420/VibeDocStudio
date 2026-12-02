@@ -1,11 +1,12 @@
 import React, { useState } from "react";
-import { Copy, PencilLine, Trash2 } from "lucide-react";
+import { Compass, Copy, PencilLine, Trash2 } from "lucide-react";
 
 import { selectActiveDocument, useStudioDocumentStore } from "@/entities/vdoc-document";
 import { errorMessage as toMessage } from "@/shared/lib";
 import { PagedDocumentIcon, ScrollDocumentIcon } from "@/shared/ui";
 
 import { documentLifecycle } from "../model/documentLifecycle";
+import { useStartChooserStore } from "./StartChooserDialog";
 
 export interface DocumentLifecycleMenuItemsProps {
   onActionDone?: () => void;
@@ -46,9 +47,23 @@ export const DocumentLifecycleMenuItems: React.FC<DocumentLifecycleMenuItemsProp
           {error}
         </div>
       )}
+      {/* N1: 백지보다 시작점 3개를 먼저 — 맨 위에 둔다 */}
+      <button
+        type="button"
+        data-testid="file-menu-start-chooser-btn"
+        className={itemClass}
+        onClick={() => {
+          useStartChooserStore.getState().setOpen(true);
+          onActionDone?.();
+        }}
+      >
+        <span className="flex items-center gap-2 font-semibold">
+          <Compass className="w-3.5 h-3.5 text-[var(--vds-accent)]" />무엇을 만들까요? (시작 도우미)
+        </span>
+      </button>
       <button type="button" data-testid="file-menu-new-doc-btn" className={itemClass} onClick={() => create("paged")}>
         <span className="flex items-center gap-2">
-          <PagedDocumentIcon className="w-3.5 h-3.5 text-sky-400" />새 문서 (A4)
+          <PagedDocumentIcon className="w-3.5 h-3.5 text-sky-400" />빈 문서 (A4)
         </span>
       </button>
       <button type="button" data-testid="file-menu-new-blog-btn" className={itemClass} onClick={() => create("scroll")}>
@@ -86,11 +101,8 @@ export const DocumentLifecycleMenuItems: React.FC<DocumentLifecycleMenuItemsProp
         data-testid="file-menu-delete-doc-btn"
         className={itemClass}
         disabled={!activeTitle}
-        onClick={() => {
-          if (window.confirm(`「${activeTitle}」 문서를 지웁니다. 되돌릴 수 없습니다.`)) {
-            void run(deleteActiveDocument, "지우지 못했습니다.");
-          }
-        }}
+        title="지운 뒤에도 되돌리기(Ctrl+Z)로 다시 살릴 수 있어요"
+        onClick={() => void run(deleteActiveDocument, "지우지 못했습니다.")}
       >
         <span className="flex items-center gap-2 text-rose-300">
           <Trash2 className="w-3.5 h-3.5" />문서 삭제

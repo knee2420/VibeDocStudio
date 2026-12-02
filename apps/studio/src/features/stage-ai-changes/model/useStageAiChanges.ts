@@ -12,7 +12,7 @@ import { useStudioDocumentStore } from "@/entities/vdoc-document";
 import { currentReferenceId, referenceOutlineNodes, useReferenceStore } from "@/entities/reference-manager";
 import { selectActiveProject, useProjectStore } from "@/entities/vdoc-project";
 import { isAbortError } from "@/shared/api";
-import { errorMessage, historyTransaction, newId } from "@/shared/lib";
+import { errorMessage, historyTransaction, newId, useHistoryStore } from "@/shared/lib";
 
 import { phaseComposerApi } from "../api/phaseComposerApi";
 import { applyStagedChange } from "./stagedChangeAppliers";
@@ -63,7 +63,6 @@ export function useStageAiChanges() {
   const isRunning = useAiStagingStore((s) => s.isRunning);
   const abortRun = useAiStagingStore((s) => s.abortRun);
   const remove = useAiStagingStore((s) => s.remove);
-  const clear = useAiStagingStore((s) => s.clear);
 
   const runPhase1StorylineAi = async (prompt: string) => {
     const { getState } = useProjectStore;
@@ -173,6 +172,32 @@ export function useStageAiChanges() {
     if (stale) useAiStagingStore.getState().failRun(`그사이 바뀐 칸의 변경안 ${stale}건은 건너뛰었습니다 (하나씩 확인 후 승인).`);
   };
 
+  /**
+   * 거절도 되돌릴 수 있게 (S6 슬러지 — "모두 승인"만 Undo 되고 "모두 거절"은 영구 삭제되던 비대칭 제거).
+   * 대기열에서 빼되 그 내용을 이력에 들고 있어 Ctrl+Z · 되돌리기 안내로 그대로 되살린다.
+   */
+  const rejectWithUndo = (changes: StagedAiChange[], label: string) => {
+    if (changes.length === 0) return;
+    const store = useAiStagingStore.getState();
+    const proposals = { ...store.proposals };
+    const ids = changes.map((c) => c.diffId);
+    store.removeMany(ids);
+    useHistoryStore.getState().push({
+      label,
+      scope: "project",
+      undo: () => useAiStagingStore.getState().restore(changes, proposals),
+      redo: () => useAiStagingStore.getState().removeMany(ids),
+    });
+  };
+  const rejectStagedChange = (diffId: string) => {
+    const target = useAiStagingStore.getState().queue.find((c) => c.diffId === diffId);
+    if (target) rejectWithUndo([target], `AI 제안 거절: ${target.title ?? "1건"}`);
+  };
+  const rejectAllStagedChanges = () => {
+    const all = [...useAiStagingStore.getState().queue];
+    rejectWithUndo(all, `AI 제안 ${all.length}건 모두 거절 — 되돌리면 다시 살아나요`);
+  };
+
   return {
     stagingQueue: queue,
     isAiStreaming: isRunning,
@@ -182,7 +207,7 @@ export function useStageAiChanges() {
     abortActiveAiRun: abortRun,
     acceptStagedChange,
     acceptAllStagedChanges,
-    rejectStagedChange: remove,
-    rejectAllStagedChanges: clear,
+    rejectStagedChange,
+    rejectAllStagedChanges,
   };
 }

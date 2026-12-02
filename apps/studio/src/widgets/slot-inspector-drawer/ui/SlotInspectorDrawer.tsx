@@ -1,5 +1,5 @@
 import React from "react";
-import { Boxes, ChevronRight, FolderTree, Settings, Sliders, Sparkles, Wrench } from "lucide-react";
+import { ChevronRight, FolderTree, Settings, Sliders, Sparkles } from "lucide-react";
 
 import { findBlock, type ImageBlockDef } from "@vibe/vdoc-schema";
 
@@ -12,7 +12,7 @@ import { SlotBackdataSection } from "@/features/bind-slot-backdata";
 import { RevisionTimeline } from "@/features/document-revisions";
 import { runFillSlot } from "@/features/fill-slots";
 import { SlotPlainTextEditorCard, SlotTypographyCard, useSlotContentActions } from "@/features/edit-slot-richtext";
-import { BlockInsertionPalette, useMutateCanvasBlocks } from "@/features/mutate-canvas-blocks";
+import { useMutateCanvasBlocks } from "@/features/mutate-canvas-blocks";
 import { useStageAiChanges } from "@/features/stage-ai-changes";
 import { useDragResize } from "@/shared/lib";
 import { CollapsedPanelRail } from "@/shared/ui";
@@ -20,22 +20,10 @@ import { ResourceManagerWidget } from "@/widgets/resource-manager";
 
 import { ImageInspectorCard } from "./ImageInspectorCard";
 
-const BLOCK_GUIDE = [
-  ["텍스트 섹션", "제목과 본문 슬롯이 결합된 기본 문서 블록"],
-  ["구조화 표", "다단 헤더와 데이터 행을 자유롭게 추가하는 표"],
-  ["2단 그리드", "5:5 비율로 좌우 정보를 나란히 배치하는 그리드"],
-  ["할당형 필드", "서명, 날인, 결재, 상태 체크를 위한 전용 슬롯"],
-] as const;
 
-const tabClass = (active: boolean, activeTone: string) =>
-  `px-2.5 py-1 rounded-md transition-all cursor-pointer flex items-center gap-1.5 ${
-    active ? `bg-white ${activeTone} shadow-2xs font-bold` : "text-slate-500 hover:text-slate-700"
-  }`;
-
-/** 우측 작업 패널: AI Composer(기본) · 블록 박스 · 인스펙터 · 리소스 매니저. */
+/** 우측 작업 패널: AI Composer(기본) · 인스펙터 · 리소스 매니저. */
 export const SlotInspectorDrawer: React.FC = () => {
   const doc = useStudioDocumentStore(selectActiveDocument);
-  const activePageId = useStudioDocumentStore((s) => s.activePageId);
   const selectedSlotId = useSlotSelectionStore((s) => s.selectedSlotId);
   const selectedBlockId = useSlotSelectionStore((s) => s.selectedBlockId);
   const toggleComposerForSlot = useSlotSelectionStore((s) => s.toggleComposerForSlot);
@@ -54,33 +42,48 @@ export const SlotInspectorDrawer: React.FC = () => {
     onResize: setRightSidebarWidth,
   });
 
-  const { toggleSlotLock } = useSlotContentActions();
+  const { toggleSlotLock, toggleSlotMustReview } = useSlotContentActions();
   const { updateBlock, deleteBlock } = useMutateCanvasBlocks();
   const { isAiStreaming } = useStageAiChanges();
+
+  // Composer 는 받는 값이 없으니 한 번 만든 그대로 쓴다 — 패널 열고 닫기 · 글자 입력으로 이 패널이 다시 그려질 때
+  // 대화 기록 전체가 따라 다시 그려지지 않게.
+  const composerView = React.useMemo(
+    () => (
+      <AiComposerView
+        headerActions={
+          <StudioAgentSettingsButton className="p-1 rounded hover:bg-slate-100 text-slate-500 cursor-pointer inline-flex">
+            <Settings className="w-4 h-4" />
+          </StudioAgentSettingsButton>
+        }
+      />
+    ),
+    [],
+  );
 
   if (!doc) return null;
 
   const selectedSlot = selectedSlotId ? doc.slots[selectedSlotId] : undefined;
   const selectedBlock = selectedBlockId ? findBlock(doc, selectedBlockId) : null;
 
-  if (!rightSidebarOpen) {
-    return (
+  // 접어도 패널은 그대로 두고 숨기기만 한다 — 펼 때마다 Composer 대화 · 탭 내용을 처음부터 다시 그리지 않게.
+  return (
+    <>
+    {!rightSidebarOpen && (
       <CollapsedPanelRail
         side="right"
-        label="AI Composer · 작업 도구"
+        label="AI 도우미 · 작업 도구"
         badgeCount={Object.keys(doc.backdata).length}
         tone="purple"
         onExpand={() => setRightSidebarOpen(true)}
         testId="right-sidebar-collapsed-rail"
       />
-    );
-  }
-
-  return (
+    )}
     <aside
-      data-testid="slot-inspector-drawer"
+      data-testid={rightSidebarOpen ? "slot-inspector-drawer" : undefined}
+      aria-hidden={!rightSidebarOpen || undefined}
       style={{ width: `${rightSidebarWidth}px` }}
-      className={`bg-white border-l border-slate-200 flex flex-col shrink-0 select-none relative z-10 min-h-0 ${
+      className={`bg-white border-l border-[#e6e6e6] ${rightSidebarOpen ? "flex" : "hidden"} flex-col shrink-0 select-none relative z-10 min-h-0 ${
         isResizing ? "transition-none" : "transition-[width] duration-75"
       }`}
     >
@@ -92,46 +95,47 @@ export const SlotInspectorDrawer: React.FC = () => {
         className="absolute -left-1 top-0 bottom-0 w-2 hover:w-2.5 cursor-col-resize hover:bg-slate-400/40 active:bg-slate-500/60 transition-all z-30"
       />
 
-      <div className="px-2.5 py-2 border-b border-slate-200 flex items-center justify-between bg-white shrink-0">
-        <div className="flex items-center p-0.5 bg-slate-100 rounded-lg text-xs font-semibold">
+      {/* 피그마 디자인 패널 머리처럼 글자 탭 (기능 · 탭 구성은 그대로) */}
+      <div className="fig-panel h-10 pl-2 pr-2 border-b border-[var(--fig-border)] flex items-center justify-between shrink-0">
+        <div role="tablist" className="flex items-center">
           <button
             type="button"
+            role="tab"
             data-testid="tab-view-composer"
+            aria-selected={viewMode === "composer"}
             onClick={() => setViewMode("composer")}
-            className={tabClass(viewMode === "composer", "text-violet-900")}
+            className="fig-tab gap-1"
+            title="AI 도우미 · 자료와 레퍼런스로 초안을 써 주는 AI"
           >
-            <Sparkles className="w-3.5 h-3.5 text-violet-600" />
-            <span>AI Composer</span>
+            <Sparkles className="w-3 h-3" />
+            AI 도우미
           </button>
           {rmPlacement !== "between-split" && (
             <button
               type="button"
+              role="tab"
               data-testid="tab-view-resource-manager"
+              aria-selected={viewMode === "resource-manager"}
               onClick={() => setViewMode("resource-manager")}
-              className={tabClass(viewMode === "resource-manager", "text-purple-900")}
+              className="fig-tab gap-1"
+              title="자료 · 내 문서에 사실로 들어갈 원천 자료와 파일"
             >
-              <FolderTree className="w-3.5 h-3.5 text-purple-600" />
-              <span>리소스</span>
+              <FolderTree className="w-3 h-3" />
+              자료
             </button>
           )}
           <button
             type="button"
-            data-testid="tab-view-blockbox"
-            onClick={() => setViewMode("blockbox")}
-            className={tabClass(viewMode === "blockbox", "text-emerald-900")}
-          >
-            <Boxes className="w-3.5 h-3.5 text-emerald-600" />
-            <span>블록</span>
-          </button>
-          <button
-            type="button"
+            role="tab"
             data-testid="tab-view-inspector"
+            aria-selected={viewMode === "inspector"}
             onClick={() => setViewMode("inspector")}
-            className={tabClass(viewMode === "inspector", "text-blue-900")}
+            className="fig-tab gap-1"
+            title="속성 · 선택한 영역의 글꼴·여백·출처 정밀 조정"
           >
-            <Sliders className="w-3.5 h-3.5 text-blue-600" />
-            <span>인스펙터</span>
-            {selectedSlot && <span className="w-1.5 h-1.5 rounded-full bg-blue-500 ml-0.5" />}
+            <Sliders className="w-3 h-3" />
+            속성
+            {selectedSlot && <span className="w-1.5 h-1.5 rounded-full bg-[var(--vds-accent)]" title="선택한 영역이 있습니다" />}
           </button>
         </div>
 
@@ -139,23 +143,15 @@ export const SlotInspectorDrawer: React.FC = () => {
           type="button"
           data-testid="collapse-right-sidebar-btn"
           onClick={() => setRightSidebarOpen(false)}
-          className="p-1 rounded hover:bg-slate-100 text-slate-500 cursor-pointer ml-1"
+          className="fig-icon-btn"
           title="우측 패널 접기"
         >
-          <ChevronRight className="w-4 h-4" />
+          <ChevronRight className="w-3.5 h-3.5" />
         </button>
       </div>
 
       {viewMode === "composer" && (
-        <div className="flex-1 min-h-0">
-          <AiComposerView
-            headerActions={
-              <StudioAgentSettingsButton className="p-1 rounded hover:bg-slate-100 text-slate-500 cursor-pointer inline-flex">
-                <Settings className="w-4 h-4" />
-              </StudioAgentSettingsButton>
-            }
-          />
-        </div>
+        <div className="flex-1 min-h-0">{composerView}</div>
       )}
 
       {viewMode === "resource-manager" && rmPlacement !== "between-split" && (
@@ -164,42 +160,9 @@ export const SlotInspectorDrawer: React.FC = () => {
         </div>
       )}
 
-      {viewMode === "blockbox" && (
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold">
-                작업 도구함 (Toolbox)
-              </span>
-              <span className="text-[11px] text-slate-400 font-mono truncate max-w-[170px]">{doc.title}</span>
-            </div>
-            <h3 className="text-sm font-bold text-slate-900 tracking-tight">블록 박스 (BlockBox)</h3>
-            <p className="text-xs text-slate-500 leading-relaxed">
-              원하는 블록을 캔버스 위로 직접 <strong>끌어다 놓거나(Drag & Drop)</strong>, 클릭하여 현재 페이지 끝에 추가하세요.
-            </p>
-          </div>
-
-          <BlockInsertionPalette targetPageId={activePageId || doc.pages[0]?.pageId || ""} showHeader={false} />
-
-          <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200/80 text-xs text-slate-600 space-y-2">
-            <div className="font-semibold text-slate-800 flex items-center gap-1.5">
-              <Wrench className="w-3.5 h-3.5 text-slate-500" />
-              <span>블록 도구 가이드</span>
-            </div>
-            <ul className="space-y-1.5 text-[11px] text-slate-500 leading-normal">
-              {BLOCK_GUIDE.map(([name, desc]) => (
-                <li key={name}>
-                  <strong className="text-slate-700">{name}</strong>: {desc}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      )}
-
       {viewMode === "inspector" &&
         (selectedSlot || selectedBlock ? (
-          <div className="flex-1 overflow-y-auto p-4 space-y-5">
+          <div className="fig-panel flex-1 overflow-y-auto" data-testid="figma-inspector">
             {selectedBlock?.block.kind === "image" && (
               <ImageInspectorCard
                 key={selectedBlock.block.blockId}
@@ -212,69 +175,62 @@ export const SlotInspectorDrawer: React.FC = () => {
 
             {selectedSlot && (
               <>
-                <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-amber-950 flex items-center gap-1">
-                      <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-                      근거로 채우기 (fill.slot)
+                <SlotMetadataCard slot={selectedSlot} onToggleLock={toggleSlotLock} onToggleComposer={toggleComposerForSlot} onToggleMustReview={toggleSlotMustReview} />
+
+                <div className="fig-dsec" data-testid="slot-fill-section">
+                  <div className="fig-dsec-head">
+                    <span className="flex items-center gap-1.5">
+                      <Sparkles className="w-3 h-3 text-[var(--vds-accent)]" />
+                      근거로 채우기
+                      <span className="fig-mono font-normal text-black/40">fill.slot</span>
                     </span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        data-testid="ground-cite-btn"
-                        disabled={isAiStreaming || !selectedSlot.content.trim()}
-                        onClick={() => void runFillSlot(selectedSlot.slotId, { harnessId: "ground.cite", docId: doc.docId })}
-                        className="px-2 py-1 rounded-lg border border-amber-300 bg-white text-amber-800 text-[11px] font-semibold cursor-pointer disabled:opacity-40"
-                        title="본문은 그대로 두고, 근거가 있는 문장에 출처 표식만 붙인다"
-                      >
-                        출처 달기
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="stage-slot-ai-draft-btn"
-                        disabled={isAiStreaming}
-                        onClick={() => void runFillSlot(selectedSlot.slotId, { docId: doc.docId })}
-                        className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-wait"
-                      >
-                        {isAiStreaming ? "AI 작성 중…" : "+ 근거로 채우기"}
-                      </button>
-                    </div>
                   </div>
-                  <p className="text-[10px] text-amber-800">
-                    이 칸의 근거(연결된 자료 · 이웃 칸 근거 · RM 고정 자료 · 열린 참조 문서, 부족하면 지식 덱 추천)만으로 쓰고,
+                  <p className="fig-desc">
+                    이 칸의 근거(연결된 자료 · 이웃 칸 근거 · 자료함 고정 자료 · 열린 참조 문서, 부족하면 지식 덱 추천)만으로 쓰고,
                     문장마다 출처를 답니다. 결과는 캔버스 자리에서 diff 로 검토합니다.
                   </p>
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      data-testid="ground-cite-btn"
+                      disabled={isAiStreaming || !selectedSlot.content.trim()}
+                      onClick={() => void runFillSlot(selectedSlot.slotId, { harnessId: "ground.cite", docId: doc.docId })}
+                      className="fig-btn"
+                      title="본문은 그대로 두고, 근거가 있는 문장에 출처 표식만 붙인다"
+                    >
+                      출처 달기
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="stage-slot-ai-draft-btn"
+                      disabled={isAiStreaming}
+                      onClick={() => void runFillSlot(selectedSlot.slotId, { docId: doc.docId })}
+                      className="fig-btn fig-btn-primary"
+                    >
+                      {isAiStreaming ? "AI 작성 중…" : "근거로 채우기"}
+                    </button>
+                  </div>
                 </div>
 
-                <SlotMetadataCard slot={selectedSlot} onToggleLock={toggleSlotLock} onToggleComposer={toggleComposerForSlot} />
                 <SlotTypographyCard slot={selectedSlot} />
                 <SlotPlainTextEditorCard key={selectedSlot.slotId} slot={selectedSlot} />
                 <SlotBackdataSection doc={doc} slot={selectedSlot} />
-                <div className="rounded-lg border border-slate-200 p-2">
+                <div className="fig-dsec !border-b-0 pt-3">
                   <RevisionTimeline docId={doc.docId} slotId={selectedSlot.slotId} limit={10} title="이 칸의 기록 (누가 썼나)" />
                 </div>
               </>
             )}
           </div>
         ) : (
-          <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
-            <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center text-slate-400 mb-3">
-              <Sliders className="w-6 h-6" />
-            </div>
-            <h4 className="text-xs font-bold text-slate-800 mb-1">선택된 슬롯 또는 블록이 없습니다</h4>
-            <p className="text-[11px] text-slate-500 leading-relaxed max-w-[240px] mb-4">
-              중앙 캔버스에서 편집할 슬롯이나 블록을 클릭하면 타이포그래피 제약 및 백데이터 서랍이 표시됩니다.
+          <div className="fig-panel flex-1 flex flex-col items-center justify-center px-8 text-center">
+            <Sliders className="w-5 h-5 text-black/30 mb-2" />
+            <p className="font-semibold">선택한 칸 · 블록이 없습니다</p>
+            <p className="fig-desc mt-1 max-w-[240px]">
+              캔버스에서 칸이나 블록을 클릭하면 글자 서식 · 내용 · 근거 자료가 여기에 표시됩니다.
             </p>
-            <button
-              type="button"
-              onClick={() => setViewMode("blockbox")}
-              className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition shadow-2xs"
-            >
-              <Boxes className="w-3.5 h-3.5" />
-              <span>블록 박스 (BlockBox) 열기</span>
-            </button>
           </div>
         ))}
     </aside>
+    </>
   );
 };

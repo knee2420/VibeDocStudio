@@ -36,7 +36,7 @@ const TEMPLATE_OPTIONS = [
   {
     id: "section-block",
     label: "표준 리치 텍스트 섹션 (Section Block)",
-    desc: "소제목 슬롯 + 본문 Tiptap 에디터 슬롯 조합",
+    desc: "소제목 칸 + 본문 칸 조합",
   },
 ];
 
@@ -59,7 +59,7 @@ export const Phase2TemplateWorkbench: React.FC = () => {
         <div>
           <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold">
             <LayoutTemplate className="w-3.5 h-3.5" />
-            Phase 2 · 템플릿·서식 조율 워크벤치 (비파괴 가역 전환)
+            2단계 서식 · 목차마다 어울리는 서식 고르기 (오가도 내용은 그대로)
           </div>
           <h2 className="text-lg font-bold text-slate-900 mt-1.5">
             스토리라인 각 목차 노드에 최적화된 조판 블록(표·복합 양식·배너)을 배정하고 튜닝합니다
@@ -74,7 +74,7 @@ export const Phase2TemplateWorkbench: React.FC = () => {
             className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer transition"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            Phase 1(스토리라인)으로 돌아가기
+            1단계 기획으로 돌아가기
           </button>
 
           <button
@@ -84,16 +84,16 @@ export const Phase2TemplateWorkbench: React.FC = () => {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shadow-2xs"
           >
             <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-            ✨ AI 최적 서식 일괄 추천 (Staged)
+            ✨ AI 도우미에게 어울리는 서식 추천받기 (제안으로)
           </button>
 
           <button
             type="button"
             data-testid="goto-phase3-btn"
             onClick={() => switchPhase("drafting")}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#248567] hover:bg-[#1d6b52] text-white text-xs font-bold shadow-sm cursor-pointer transition"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--vds-accent)] hover:bg-[var(--vds-accent-hover)] text-white text-xs font-bold shadow-sm cursor-pointer transition"
           >
-            Phase 3: 슬롯 본문 집필로 이동
+            3단계 집필(본문 쓰기)로 이동
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>
@@ -121,7 +121,7 @@ export const Phase2TemplateWorkbench: React.FC = () => {
                       {node.summary}
                     </p>
                   </div>
-                  <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-[#248567] border border-emerald-200 text-xs font-bold font-mono shrink-0">
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-[var(--vds-accent)] border border-emerald-200 text-xs font-bold font-mono shrink-0">
                     현재 서식: {currentTpl}
                   </span>
                 </div>
@@ -137,7 +137,7 @@ export const Phase2TemplateWorkbench: React.FC = () => {
                         onClick={() => assignTemplateToNode(node.nodeId, tpl.id)}
                         className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between gap-1 ${
                           selected
-                            ? "border-[#248567] bg-emerald-50/60 ring-1 ring-[#248567]"
+                            ? "border-[var(--vds-accent)] bg-emerald-50/60 ring-1 ring-[var(--vds-accent)]"
                             : "border-slate-200 hover:bg-slate-50"
                         }`}
                       >
@@ -146,7 +146,7 @@ export const Phase2TemplateWorkbench: React.FC = () => {
                             {tpl.label.split(" (")[0]}
                           </span>
                           {selected && (
-                            <Check className="w-3.5 h-3.5 text-[#248567] shrink-0" />
+                            <Check className="w-3.5 h-3.5 text-[var(--vds-accent)] shrink-0" />
                           )}
                         </div>
                         <span className="text-[10px] text-slate-500 line-clamp-2">

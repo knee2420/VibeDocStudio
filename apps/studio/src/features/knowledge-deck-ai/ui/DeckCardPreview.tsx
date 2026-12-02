@@ -265,10 +265,10 @@ export const DeckCardPreview: React.FC = () => {
               type="button"
               onClick={() => attachDeckToComposer(deck, `@{handles} 의 ${preview.cardId} 카드를 근거로 `)}
               className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold bg-purple-600 hover:bg-purple-700 text-white cursor-pointer transition shadow-2xs"
-              title="이 덱을 Composer 에 첨부하고 이 카드를 가리키는 지시문을 넣습니다"
+              title="이 덱을 AI 도우미에 첨부하고 이 카드를 가리키는 지시문을 넣습니다"
             >
               <Sparkles className="w-3 h-3" />
-              <span>Composer 첨부</span>
+              <span>AI 도우미 첨부</span>
             </button>
           )}
           <button

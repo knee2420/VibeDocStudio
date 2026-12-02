@@ -1,5 +1,5 @@
 import React from "react";
-import { FileEdit, GitBranch, LayoutTemplate, Repeat } from "lucide-react";
+import { FileEdit, GitBranch, LayoutTemplate } from "lucide-react";
 
 import type { WorkbenchPhase } from "@vibe/vdoc-schema";
 
@@ -14,23 +14,23 @@ const PHASES: {
 }[] = [
   {
     id: "storylining",
-    step: "Phase 1",
-    label: "스토리라인 기획",
-    desc: "참조 프로젝트 대조 & 목차 트리 구성",
+    step: "1단계",
+    label: "기획",
+    desc: "레퍼런스와 자료를 바탕으로 목차와 흐름 잡기",
     icon: GitBranch,
   },
   {
     id: "templating",
-    step: "Phase 2",
-    label: "템플릿·서식 조율",
-    desc: "목차 노드별 서식 블록·테이블 매핑",
+    step: "2단계",
+    label: "서식",
+    desc: "목차마다 어울리는 표·카드·표지 서식 배치",
     icon: LayoutTemplate,
   },
   {
     id: "drafting",
-    step: "Phase 3",
-    label: "슬롯 본문 집필",
-    desc: "A4 조판 캔버스 & Tiptap 슬롯 정밀 편집",
+    step: "3단계",
+    label: "집필",
+    desc: "A4 종이 위에서 칸마다 본문 쓰기",
     icon: FileEdit,
   },
 ];
@@ -51,11 +51,11 @@ export const ExecutionPhaseStepper: React.FC = () => {
             key={p.id}
             type="button"
             data-testid={`phase-step-${p.id}`}
-            title={`${p.step}: ${p.label} — ${p.desc} (데이터 손실 없이 자유 전환)`}
+            title={`${p.step}: ${p.label} — ${p.desc} (바꿔도 쓴 내용은 그대로)`}
             onClick={() => switchPhase(p.id)}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs transition cursor-pointer ${
               active
-                ? "bg-[#248567] text-white font-bold shadow-2xs"
+                ? "bg-[var(--vds-accent)] text-white font-bold shadow-2xs"
                 : "text-slate-600 hover:text-slate-900 hover:bg-white/70 font-medium"
             }`}
           >
@@ -65,13 +65,6 @@ export const ExecutionPhaseStepper: React.FC = () => {
           </button>
         );
       })}
-      <span
-        title="Phase 1 ↔ Phase 2 ↔ Phase 3 간 언제든 데이터 손실 없이 양방향 왕복이 가능합니다."
-        className="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 bg-emerald-50 rounded-md border border-emerald-200 ml-1"
-      >
-        <Repeat className="w-3 h-3" />
-        가역 전환
-      </span>
     </div>
   );
 };

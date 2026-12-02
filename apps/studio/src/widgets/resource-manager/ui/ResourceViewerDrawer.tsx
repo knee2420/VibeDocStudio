@@ -189,7 +189,7 @@ export const ResourceViewerDrawer: React.FC<Props> = ({ item, focus, onClose }) 
       textContent?.slice(0, 500) ||
       `[참조 문서: ${item.title}]\n경로: ${pathOrUrl}`;
     attachToComposer([referenceTextRef(item.id, snippet)]);
-    showFeedback("AI Composer에 첨부되었습니다!");
+    showFeedback("AI 도우미에 첨부되었습니다!");
   };
 
   const lineCount = textContent ? textContent.split("\n").length : 0;
@@ -281,7 +281,7 @@ export const ResourceViewerDrawer: React.FC<Props> = ({ item, focus, onClose }) 
               type="button"
               onClick={handleAttachToAI}
               className="px-2.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition shadow-2xs"
-              title="현재 문서를 AI Composer 컨텍스트에 첨부"
+              title="현재 문서를 AI 도우미 대화에 첨부"
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>AI 첨부</span>
@@ -436,7 +436,7 @@ export const ResourceViewerDrawer: React.FC<Props> = ({ item, focus, onClose }) 
                 : "💡 글자나 문장을 마우스로 드래그하여 복사하세요"
               : isWeb
               ? "💡 웹 아티클을 스크롤하여 참조할 수 있습니다"
-              : "💡 텍스트를 드래그하여 복사하거나 AI Composer로 주입할 수 있습니다"}
+              : "💡 텍스트를 드래그하여 복사하거나 AI 도우미로 주입할 수 있습니다"}
           </span>
           <span className="text-[10px] text-slate-400 font-mono shrink-0">Heptabase Viewer</span>
         </footer>

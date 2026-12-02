@@ -34,6 +34,7 @@ import { getBlockView, type BlockRenderContext, type SlotBoxOptions, type TableC
 import type { TableSelectionInfo } from "./InteractiveTable";
 import { CanvasKeyLayerContext, type CanvasKeyRegistrar } from "./keyLayer";
 import { ACCENT, BLOCK_DRAG_MIME, DROP_LINE, MEDIA_DRAG_MIME, NEW_BLOCK_DRAG_MIME } from "./tokens";
+import { FloatingSlotPopover } from "./FloatingSlotPopover";
 
 export interface TableSelectionTarget extends TableSelectionInfo {
   pageId: string;
@@ -351,9 +352,8 @@ export const VDocPageSheet: React.FC<VDocPageSheetProps> = ({
         </div>
 
         {isComposerOpen && editable && renderInlineComposer && (
-          <div onClick={(e) => e.stopPropagation()} className="relative z-30 pt-2 pb-2 min-w-[480px] max-w-[680px] text-left">
-            {renderInlineComposer(slot, slotChunks)}
-          </div>
+          // 피그마 프롬프트 팝오버처럼 슬롯 아래에 떠 있는다 (아래 내용을 밀어내지 않는다).
+          <FloatingSlotPopover>{renderInlineComposer(slot, slotChunks)}</FloatingSlotPopover>
         )}
       </div>
     );
@@ -565,9 +565,12 @@ export const VDocPageSheet: React.FC<VDocPageSheetProps> = ({
         y: Math.round((boxes[i].bottom + boxes[i + 1].top) / 2),
       });
     }
+    // 마지막 틈(페이지 끝)은 실제로 그려진 시트 높이로 막는다. 내용이 A4 높이를 넘으면 시트가 늘어나는데,
+    // 예전처럼 정해진 페이지 높이로 막으면 마지막 틈이 넘친 블록 한가운데(글줄 사이)에 그어졌다.
+    const sheetHeight = Math.max(currentDims.height, sheetRect.height / scale);
     gaps.push({
       index: currentPage.blocks.length,
-      y: Math.min(currentDims.height - 16, Math.round(boxes[boxes.length - 1].bottom + gapPx / 2)),
+      y: Math.min(sheetHeight - 16, Math.round(boxes[boxes.length - 1].bottom + gapPx / 2)),
     });
     return gaps;
   }, []);
