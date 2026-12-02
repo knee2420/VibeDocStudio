@@ -366,7 +366,7 @@ export const SlotRangeAiBar: React.FC = () => {
               data-testid="slot-range-toolbar-icon"
               {...attachable(() => [ref])}
               onClick={() => setLevel("menu")}
-              title={`선택 도구 · ${countLabel}\n클릭: 도구 열기 · 끌기: Composer 에 첨부`}
+              title={`선택 도구 · ${countLabel}\n클릭: 도구 열기 · 끌기: AI 도우미에 첨부`}
               className="relative flex h-7 w-7 items-center justify-center rounded-lg text-[var(--vds-accent)] hover:bg-[#eef5fd] cursor-pointer"
             >
               <MoreHorizontal className="w-4 h-4" />
@@ -398,9 +398,9 @@ export const SlotRangeAiBar: React.FC = () => {
                   setLevel("icon");
                 }}
                 className={BUTTON}
-                title="Composer 에 첨부 (Ctrl+L)"
+                title="AI 도우미에 첨부 (Ctrl+L)"
               >
-                <MessageSquareShare className="w-3.5 h-3.5 text-gray-500" /> Composer 에 첨부
+                <MessageSquareShare className="w-3.5 h-3.5 text-gray-500" /> AI 도우미에 첨부
               </button>
               <button type="button" data-testid="slot-range-copy" onClick={copy} className={BUTTON} title="복사 (Ctrl+C)">
                 {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <ClipboardCopy className="w-3.5 h-3.5 text-gray-500" />}
@@ -422,9 +422,9 @@ export const SlotRangeAiBar: React.FC = () => {
                   setLevel("icon");
                 }}
                 className={BUTTON}
-                title="고른 범위를 섹션 에셋으로 저장 — 왼쪽 Assets ▸ 생성된 섹션 에셋에 추가돼 다른 곳에 다시 넣을 수 있어요"
+                title="고른 범위를 섹션 템플릿으로 저장 — 왼쪽 템플릿 ▸ 생성된 섹션 템플릿에 추가돼 다른 곳에 다시 넣을 수 있어요"
               >
-                <SquareDashed className="w-3.5 h-3.5 text-gray-500" /> 에셋으로 저장
+                <SquareDashed className="w-3.5 h-3.5 text-gray-500" /> 템플릿으로 저장
               </button>
               {canDeleteRange && (
                 <>
@@ -448,7 +448,7 @@ export const SlotRangeAiBar: React.FC = () => {
               <div className="flex items-center gap-1 p-1 whitespace-nowrap">
                 <span
                   {...attachable(() => [ref])}
-                  title={`${ref.hint ?? ""}\n끌어서 Composer 에 놓으면 첨부`}
+                  title={`${ref.hint ?? ""}\n끌어서 AI 도우미에 놓으면 첨부`}
                   className="inline-flex h-7 items-center gap-1 rounded-md bg-[#eef5fd] px-1.5 text-[11.5px] font-semibold text-[var(--vds-accent-hover)] cursor-grab active:cursor-grabbing"
                 >
                   <GripVertical className="w-3 h-3 opacity-60" />
@@ -557,7 +557,7 @@ export const SlotRangeAiBar: React.FC = () => {
                   }}
                   onStage={(map) => {
                     const n = stageSlotMap(map, phase.label);
-                    setPhase({ kind: "done", message: `${n}건을 Staged 대기열에 올렸습니다`, tone: "ok" });
+                    setPhase({ kind: "done", message: `${n}건을 제안으로 올렸어요 — 아래 막대에서 반영하세요`, tone: "ok" });
                   }}
                   onComposer={() => {
                     attachToComposer([ref], { role: "target", prompt: `{handles} 에 대해: ${lastLabel.current}` });
@@ -616,13 +616,13 @@ const RangePreview: React.FC<{
       </div>
       <div className="flex items-center gap-1 p-1.5">
         <button type="button" data-testid="slot-range-apply" disabled={count === 0} onClick={() => onApply(pickedMap)} className={PRIMARY}>
-          <Check className="w-3.5 h-3.5" /> 모두 적용 ({count})
+          <Check className="w-3.5 h-3.5" /> 모두 반영 ({count})
         </button>
         <button type="button" data-testid="slot-range-stage" disabled={count === 0} onClick={() => onStage(pickedMap)} className={BUTTON}>
-          <GitPullRequestDraft className="w-3.5 h-3.5 text-gray-500" /> Staged 로
+          <GitPullRequestDraft className="w-3.5 h-3.5 text-gray-500" /> 제안함으로
         </button>
         <button type="button" onClick={onComposer} className={BUTTON}>
-          <MessageSquareShare className="w-3.5 h-3.5 text-gray-500" /> Composer 에서
+          <MessageSquareShare className="w-3.5 h-3.5 text-gray-500" /> AI 도우미에서
         </button>
         <span className="flex-1" />
         <button type="button" title="다시 생성" onClick={onRetry} className={ICON_BUTTON}>

@@ -70,7 +70,7 @@ export const RmIngestionBar: React.FC = () => {
           title="로컬 폴더 경로를 입력하여 수십~수백 개 파일을 뭉탱이로 덤핑"
         >
           <FolderDown className={`w-3.5 h-3.5 ${dirInputOpen ? "text-white" : "text-[#71717a]"}`} />
-          <span>폴더 덤핑</span>
+          <span>폴더 넣기</span>
         </button>
 
         <button
@@ -84,10 +84,10 @@ export const RmIngestionBar: React.FC = () => {
               ? "bg-[#18181b] text-white border-[#18181b]"
               : "bg-white hover:bg-[#f4f4f5] text-[#18181b] border-[#e4e4e7]"
           }`}
-          title="외부 웹페이지 링크를 아티클로 등록"
+          title="외부 웹페이지 링크를 내 자료(근거 자료)로 등록"
         >
           <Globe className={`w-3.5 h-3.5 ${urlInputOpen ? "text-white" : "text-[#71717a]"}`} />
-          <span>웹 URL</span>
+          <span>웹 자료 넣기</span>
         </button>
       </div>
 

@@ -13,6 +13,8 @@ export interface SlotConstraints {
   tone?: string;
   placeholder?: string;
   locked?: boolean;
+  /** 템플릿이 "필수 확인"으로 지정한 칸 — 내보내기 직전 점검에서 사람이 직접 확인해야 한다 (N5 넛지). */
+  mustReview?: boolean;
   align?: "left" | "center" | "right";
   fontSize?: string;    // e.g. "10pt", "12.5px", "22px"
   lineHeight?: string;

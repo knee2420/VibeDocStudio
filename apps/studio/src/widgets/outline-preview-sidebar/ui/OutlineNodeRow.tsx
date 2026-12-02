@@ -181,6 +181,11 @@ export interface OutlineNodeRowProps {
   variantCount?: number;
   /** "새 버전으로 써 보기" — 이 쪽 · 문서를 복사해 다른 버전(v2 …)을 만든다. 없으면 버튼을 보이지 않는다. */
   onCreateVariant?: (node: OutlinerNode) => void;
+  /**
+   * N2 넛지 — 이 쪽의 빈 칸 수 (쪽 행만). 남았으면 "빈칸 n", 다 채웠으면 ✓ 와 함께 줄을 흐리게
+   * (GOV.UK 할 일 목록 · Workflowy 끝낸 줄 흐리게). undefined 면 표시하지 않는다.
+   */
+  blankCount?: number;
 }
 
 /**
@@ -205,6 +210,7 @@ export const OutlineNodeRow = React.memo<OutlineNodeRowProps>(function OutlineNo
   diffState,
   variantCount = 0,
   onCreateVariant,
+  blankCount,
 }) {
   const docId = node.targetDocId || fallbackDocId;
   const isPageRow = isPageTargetNode(node);
@@ -323,7 +329,7 @@ export const OutlineNodeRow = React.memo<OutlineNodeRowProps>(function OutlineNo
             }
       }
       style={{ paddingLeft: 4 + level * INDENT_PX }}
-      className="fig-row"
+      className={`fig-row${blankCount === 0 ? " opacity-60" : ""}`}
       onClick={(e) => actions.select(e, node)}
       onDoubleClick={(e) => {
         if (!canRename || isRenaming) return;
@@ -419,6 +425,16 @@ export const OutlineNodeRow = React.memo<OutlineNodeRowProps>(function OutlineNo
           {node.nameNeedsReview && (
             <span data-testid={`outline-node-review-${node.nodeId}`} title="이름 확인 필요" className="ml-1 text-[11px] text-indigo-500 shrink-0">
               ⚠
+            </span>
+          )}
+          {blankCount !== undefined && blankCount > 0 && (
+            <span data-testid={`page-blank-count-${node.nodeId}`} title={`이 쪽에 비어 있는 칸 ${blankCount}개`} className="fig-badge text-orange-600">
+              빈칸 {blankCount}
+            </span>
+          )}
+          {blankCount === 0 && (
+            <span data-testid={`page-blank-done-${node.nodeId}`} title="이 쪽의 칸을 모두 채웠어요" className="ml-1 shrink-0 text-[11px] text-emerald-600">
+              ✓
             </span>
           )}
           {pendingState?.status === "running" && <span className="fig-badge">{pendingState.iter ? `${pendingState.iter}회 검증` : "변환 중"}</span>}

@@ -16,7 +16,7 @@ import {
 import { NEW_BLOCK_DRAG_MIME } from "@vibe/slot-canvas";
 import { listInsertableBlocks, type VDocDocument, type VDocPage } from "@vibe/vdoc-schema";
 
-import { availableVariants, useAssetLibraryStore, type AssetSource } from "@/entities/asset-library";
+import { assetUsageKey, availableVariants, useAssetLibraryStore, useAssetUsageStore, type AssetSource } from "@/entities/asset-library";
 import { useSlotSelectionStore } from "@/entities/slot";
 import { selectActiveDocument, useStudioDocumentStore } from "@/entities/vdoc-document";
 import { useProjectStore } from "@/entities/vdoc-project";
@@ -49,7 +49,7 @@ interface AssetItem {
 }
 
 const FOLDER_META: Record<FolderId, { label: string; subtitle: string; thumbKind: string }> = {
-  local: { label: "이 파일에서 생성됨", subtitle: "이 문서에서 만든 에셋", thumbKind: "section-block" },
+  local: { label: "이 파일에서 생성됨", subtitle: "이 문서에서 만든 템플릿", thumbKind: "section-block" },
   blocks: { label: "기본 블록", subtitle: "글 · 표 · 이미지 같은 낱개 블록", thumbKind: "columns-grid" },
   sections: { label: "섹션 레이아웃", subtitle: "제목 · 본문 · 표를 미리 묶어 둔 구성", thumbKind: "hero" },
 };
@@ -101,7 +101,7 @@ const INITIAL_LOCAL_ASSETS: AssetItem[] = [
   {
     id: "local-ref-link",
     name: "근거 링크 카드",
-    description: "외부 문서 · 백데이터를 가리키는 링크 카드",
+    description: "외부 문서 · 근거 자료를 가리키는 링크 카드",
     folder: "local",
     blockKind: "link-card",
     thumbKind: "link-card",
@@ -171,6 +171,7 @@ export const FigmaAssetsSidebarPanel: React.FC = () => {
   );
 
   const targetPageId = activePageId ?? doc?.pages[0]?.pageId ?? "";
+  const usageCounts = useAssetUsageStore((s) => s.counts);
 
   /** 아이템별 미리보기 · 삽입 출처 (참조가 바뀌지 않게 메모 — 미리보기가 매번 다시 계산되지 않게). */
   const sourceById = useMemo(() => {
@@ -198,7 +199,7 @@ export const FigmaAssetsSidebarPanel: React.FC = () => {
   const quickInsert = (item: AssetItem) => {
     const source = sourceById.get(item.id);
     if (!source || !targetPageId) return;
-    insertAssetVariant(source, availableVariants(source)[0], targetPageId, `에셋 '${item.name}' 삽입`);
+    insertAssetVariant(source, availableVariants(source)[0], targetPageId, `템플릿 '${item.name}' 삽입`);
     setDetail(null);
   };
 
@@ -213,7 +214,7 @@ export const FigmaAssetsSidebarPanel: React.FC = () => {
   const addTemplateAsDocument = (tplDoc: VDocDocument) => {
     insertStorylineNode(null, {
       title: `[템플릿] ${tplDoc.title}`,
-      summary: "에셋 라이브러리에서 추가한 문서 템플릿",
+      summary: "템플릿 라이브러리에서 추가한 문서 템플릿",
       zoomLevel: "document",
       targetDocId: tplDoc.docId,
     });
@@ -232,7 +233,7 @@ export const FigmaAssetsSidebarPanel: React.FC = () => {
       {
         id: `local-${Date.now()}`,
         name: trimmed,
-        description: selectedBlock ? `선택한 블록(${selectedBlock.kind})으로 만든 에셋` : "직접 등록한 에셋",
+        description: selectedBlock ? `선택한 블록(${selectedBlock.kind})으로 만든 템플릿` : "직접 등록한 템플릿",
         folder: "local",
         blockKind,
         thumbKind: blockKind,
@@ -277,7 +278,33 @@ export const FigmaAssetsSidebarPanel: React.FC = () => {
       e.dataTransfer.effectAllowed = "copy";
       e.dataTransfer.setData(NEW_BLOCK_DRAG_MIME, item.sectionId ? `section-asset:${item.sectionId}` : item.blockKind);
     },
+    // N6: 끌어다 실제로 놓았을 때만 사용 횟수로 센다 (취소한 끌기는 세지 않음)
+    onDragEnd: (e: React.DragEvent) => {
+      const source = sourceById.get(item.id);
+      if (source && e.dataTransfer.dropEffect !== "none") useAssetUsageStore.getState().record(source);
+    },
   });
+
+  /** N6: 실제 사용 횟수 — "남들도 이걸 썼다"를 지어내지 않고 보여 준다. */
+  const usageOf = (item: AssetItem): number => {
+    const source = sourceById.get(item.id);
+    return source ? (usageCounts[assetUsageKey(source)] ?? 0) : 0;
+  };
+  const topUsage = Math.max(0, ...allAssets.map(usageOf));
+  const usageLabel = (item: AssetItem) => {
+    const n = usageOf(item);
+    if (n === 0) return null;
+    const top = n === topUsage && n >= 2;
+    return (
+      <span
+        data-testid={`asset-usage-${item.id}`}
+        title="이 작업 공간에서 실제로 넣은 횟수"
+        className={`text-[10px] ${top ? "text-[var(--vds-accent)] font-semibold" : "text-slate-400"}`}
+      >
+        {top ? `가장 많이 씀 · ${n}번` : `${n}번 씀`}
+      </span>
+    );
+  };
 
   const renderAssetCard = (item: AssetItem) => {
     const isSelected = detail?.kind === "asset" && detail.item.id === item.id;
@@ -314,6 +341,7 @@ export const FigmaAssetsSidebarPanel: React.FC = () => {
           <div className="flex-1 min-w-0">
             <div className="text-[12px] font-medium text-slate-800 truncate">{item.name}</div>
             <div className="text-[10.5px] text-slate-400 truncate">{item.description}</div>
+            {usageLabel(item)}
           </div>
           {quickButton("opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-[var(--vds-accent)] hover:text-white text-slate-500 transition cursor-pointer shrink-0")}
         </div>
@@ -333,6 +361,7 @@ export const FigmaAssetsSidebarPanel: React.FC = () => {
           )}
         </div>
         <span className="mt-1 px-0.5 text-[11.5px] font-medium text-slate-700 truncate text-center group-hover:text-slate-950">{item.name}</span>
+        <span className="text-center leading-none">{usageLabel(item)}</span>
       </div>
     );
   };
@@ -366,7 +395,7 @@ export const FigmaAssetsSidebarPanel: React.FC = () => {
 
   const folderRow = (id: FolderId) => {
     const meta = FOLDER_META[id];
-    return libraryRow(id, <AssetWireframeThumb kind={meta.thumbKind} />, meta.label, `${folderCount(id)}개의 에셋 · ${meta.subtitle}`, () =>
+    return libraryRow(id, <AssetWireframeThumb kind={meta.thumbKind} />, meta.label, `${folderCount(id)}개의 템플릿 · ${meta.subtitle}`, () =>
       go({ kind: "folder", id }),
     );
   };
@@ -401,12 +430,12 @@ export const FigmaAssetsSidebarPanel: React.FC = () => {
     <div data-testid="figma-assets-panel" className="flex-1 flex flex-col min-h-0 bg-white select-none overflow-hidden text-slate-800">
       {/* 1. 헤더: "에셋" + 등록 + 라이브러리(책 아이콘) */}
       <div className="h-10 px-3 border-b border-slate-200/90 flex items-center justify-between shrink-0">
-        <span className="text-[12.5px] font-semibold text-slate-800">에셋</span>
+        <span className="text-[12.5px] font-semibold text-slate-800">템플릿</span>
         <div className="flex items-center gap-0.5">
           <button
             type="button"
             onClick={() => setShowRegisterForm((v) => !v)}
-            title="새 에셋 등록"
+            title="새 템플릿 등록"
             className={`fig-icon-btn ${showRegisterForm ? "bg-sky-50 text-[var(--vds-accent)]" : ""}`}
           >
             <Plus className="w-3.5 h-3.5" />
@@ -419,6 +448,15 @@ export const FigmaAssetsSidebarPanel: React.FC = () => {
             className={`fig-icon-btn ${libraryOpen ? "bg-sky-50 text-[var(--vds-accent)]" : ""}`}
           >
             <BookOpen className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            data-testid="collapse-left-sidebar-btn"
+            onClick={() => useWorkspaceLayoutStore.getState().setLeftSidebarOpen(false)}
+            className="fig-icon-btn"
+            title="좌측 패널 접기"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
@@ -468,7 +506,7 @@ export const FigmaAssetsSidebarPanel: React.FC = () => {
         <form onSubmit={handleRegisterTemplate} className="px-2.5 py-2 bg-sky-50/70 border-b border-sky-200/80 space-y-1.5 shrink-0">
           <div className="flex items-center justify-between text-[11px] font-semibold text-sky-900">
             <span className="flex items-center gap-1">
-              <Sparkles className="w-3 h-3 text-[var(--vds-accent)]" />이 파일에 에셋 등록
+              <Sparkles className="w-3 h-3 text-[var(--vds-accent)]" />이 파일에 템플릿 등록
             </span>
             <button type="button" onClick={() => setShowRegisterForm(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
               <X className="w-3 h-3" />
@@ -479,7 +517,7 @@ export const FigmaAssetsSidebarPanel: React.FC = () => {
               type="text"
               value={registerName}
               onChange={(e) => setRegisterName(e.target.value)}
-              placeholder="새 에셋 이름 입력..."
+              placeholder="새 템플릿 이름 입력..."
               className="flex-1 min-w-0 px-2 py-1 text-[11.5px] bg-white border border-sky-200 rounded outline-none focus:border-[var(--vds-accent)]"
               autoFocus
             />
@@ -619,7 +657,7 @@ export const FigmaAssetsSidebarPanel: React.FC = () => {
         {/* 폴더 · 홈 그리드 */}
         {view.kind !== "template" &&
           (visibleItems.length === 0 ? (
-            searchedTemplates.length === 0 && <div className="py-8 text-center text-[12px] text-slate-400">일치하는 에셋이 없습니다.</div>
+            searchedTemplates.length === 0 && <div className="py-8 text-center text-[12px] text-slate-400">일치하는 템플릿이 없습니다.</div>
           ) : (
             <div className={viewMode === "grid" ? "grid grid-cols-2 gap-2.5" : "space-y-1"}>{visibleItems.map(renderAssetCard)}</div>
           ))}
@@ -641,7 +679,7 @@ export const FigmaAssetsSidebarPanel: React.FC = () => {
               sourceById.get(detail.item.id)!,
               variant,
               targetPageId,
-              `에셋 '${detail.item.name}' 삽입 (${variant === "original" ? "원본" : "더미 데이터"})`,
+              `템플릿 '${detail.item.name}' 삽입 (${variant === "original" ? "원본" : "더미 데이터"})`,
               properties,
             )
           }

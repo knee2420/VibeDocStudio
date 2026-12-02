@@ -114,7 +114,7 @@ export const ReferenceItemMenu: React.FC<{
             type="button"
             data-testid={`reference-apply-${a.layer}`}
             onClick={() => applyOnly(a.layer, a.what)}
-            title={`${a.what} — AI Composer 에 요청을 채워 둡니다`}
+            title={`${a.what} — AI 도우미 입력창에 요청을 채워 둬요`}
             className="w-full h-8 px-4 flex items-center gap-2.5 text-left hover:bg-[var(--fig-hover)] cursor-default"
           >
             <span className="text-black/60">{a.icon}</span>

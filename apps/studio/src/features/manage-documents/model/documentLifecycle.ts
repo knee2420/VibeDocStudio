@@ -1,6 +1,7 @@
 import { useAiStagingStore } from "@/entities/ai-staging";
 import { documentApi, selectActiveDocument, useStudioDocumentStore } from "@/entities/vdoc-document";
 import { selectActiveProject, useProjectStore } from "@/entities/vdoc-project";
+import { useHistoryStore } from "@/shared/lib";
 
 /**
  * 문서 한 편의 생애 (새로 만들기 · 불러오기 · 이름 바꾸기 · 복제 · 삭제 · 새로고침).
@@ -44,12 +45,48 @@ export function documentLifecycle() {
     await refreshProjects();
   };
 
-  const deleteDocument = async (docId: string) => {
-    if (!docId) return;
+  const removeOnServer = async (docId: string) => {
     await documentApi.remove(docId);
     useStudioDocumentStore.getState().forgetDocument(docId);
     useAiStagingStore.getState().removeByDoc(docId);
     await refreshProjects();
+  };
+
+  /**
+   * S7 슬러지 해소 — "되돌릴 수 없습니다" 겁주는 확인창 대신, 지우기 자체를 되돌릴 수 있게.
+   * 지우기 직전 문서 전체와 그 문서를 가진 프로젝트를 기억해 두고, 되돌리기(Ctrl+Z · 안내 버튼)로
+   * 같은 ID 의 문서를 다시 저장하고 프로젝트에 다시 연결한다 (카드 단말기처럼 실수를 받아 주는 설계).
+   */
+  const deleteDocument = async (docId: string) => {
+    if (!docId) return;
+    const snapshot = useStudioDocumentStore.getState().docs.find((d) => d.docId === docId);
+    const ownerProjects = useProjectStore
+      .getState()
+      .projects.filter((p) => p.docIds.includes(docId))
+      .map((p) => p.projectId);
+    await removeOnServer(docId);
+    if (!snapshot) return;
+    const copy = structuredClone(snapshot);
+    useHistoryStore.getState().push({
+      label: `「${copy.title}」 문서 삭제 — 되돌리면 그대로 돌아와요`,
+      scope: "project",
+      undo: async () => {
+        // 지워진 문서라 서버에 비교할 판이 없다 — 판 번호 없이 새로 저장한다.
+        const fresh = structuredClone(copy) as typeof copy & { revision?: number };
+        delete fresh.revision;
+        await useStudioDocumentStore.getState().addDocument(fresh);
+        for (const projectId of ownerProjects) {
+          try {
+            await documentApi.link(copy.docId, projectId);
+          } catch {
+            /* 이미 연결돼 있으면 그대로 둔다 */
+          }
+        }
+        await refreshProjects();
+        useStudioDocumentStore.getState().setActiveDocId(copy.docId);
+      },
+      redo: () => removeOnServer(copy.docId),
+    });
   };
 
   /** 서버에 있는 문서를 열어 작업 사본으로 들이고, 이 프로젝트에 없으면 연결한다 (불러오기). */

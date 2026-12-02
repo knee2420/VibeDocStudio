@@ -1,5 +1,4 @@
 import React from "react";
-import { ChevronLeft } from "lucide-react";
 
 import { selectActiveDocument, useStudioDocumentStore } from "@/entities/vdoc-document";
 import { SIDEBAR_WIDTH, useWorkspaceLayoutStore } from "@/entities/workspace-layout";
@@ -64,37 +63,9 @@ export const OutlinePreviewSidebar: React.FC = () => {
       ) : activeActivityTab === "playground" ? (
         <PlaygroundSidebarPanel />
       ) : activeActivityTab === "assets" ? (
-        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          <div className="h-10 pl-3 pr-2 border-b border-[var(--fig-border)] flex items-center justify-between shrink-0">
-            <span className="text-xs font-semibold text-slate-800">Assets</span>
-            <button
-              type="button"
-              data-testid="collapse-left-sidebar-btn"
-              onClick={() => setLeftSidebarOpen(false)}
-              className="fig-icon-btn"
-              title="좌측 패널 접기"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <FigmaAssetsSidebarPanel />
-        </div>
+        <FigmaAssetsSidebarPanel />
       ) : activeActivityTab === "reference" ? (
-        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          <div className="h-10 pl-3 pr-2 border-b border-[var(--fig-border)] flex items-center justify-between shrink-0">
-            <span className="text-xs font-semibold text-slate-800">Reference</span>
-            <button
-              type="button"
-              data-testid="collapse-left-sidebar-btn"
-              onClick={() => setLeftSidebarOpen(false)}
-              className="fig-icon-btn"
-              title="좌측 패널 접기"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <ReferenceManagerWidget isSplit={false} />
-        </div>
+        <ReferenceManagerWidget isSplit={false} />
       ) : activeDocId && playgroundDocIds.has(activeDocId) ? (
         // 파일 트리(Layers)는 프로젝트 자리 — 플레이그라운드 초안의 트리는 플레이그라운드 탭에서 본다
         <PlaygroundOpenNotice />

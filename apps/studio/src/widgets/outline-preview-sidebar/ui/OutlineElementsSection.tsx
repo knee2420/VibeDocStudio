@@ -222,7 +222,7 @@ export const ElementsSection: React.FC<
                   className="fig-menu-item"
                 >
                   <BookOpen className="w-3 h-3" />
-                  에셋 · 템플릿 라이브러리 열기
+                  템플릿 라이브러리 열기
                 </button>
                 <button type="button" onClick={() => setAllCollapsed(false)} className="fig-menu-item">
                   <ChevronsUpDown className="w-3 h-3" />
@@ -300,7 +300,7 @@ export const ElementsSection: React.FC<
             ) : (
               <>
                 <p className="text-black/90 font-medium">{isAllMode ? "표시할 노드가 없습니다" : "이 페이지에 엘리먼트가 없습니다"}</p>
-                <p className="mt-0.5">캔버스에서 블록을 만들거나 Assets 탭을 확인하세요.</p>
+                <p className="mt-0.5">캔버스에서 블록을 만들거나 왼쪽 [템플릿] 탭에서 골라 넣으세요.</p>
               </>
             )}
           </div>

@@ -22,3 +22,4 @@ export {
   type AssetPropertyValue,
   type AssetPropertyValues,
 } from "./model/assetProperties";
+export { assetUsageKey, useAssetUsageStore } from "./model/assetUsage";

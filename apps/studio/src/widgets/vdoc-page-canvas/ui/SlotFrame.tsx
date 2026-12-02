@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { BadgeCheck, RotateCcw, Sparkles, X } from "lucide-react";
 
-import { slotFillState, type StagedSlotHtmlChange, type VDocSlot } from "@vibe/vdoc-schema";
+import { evidenceForSlot, slotFillState, type StagedSlotHtmlChange, type VDocSlot } from "@vibe/vdoc-schema";
 
 import { stagedSlotIds, useAiStagingStore } from "@/entities/ai-staging";
 import { useStudioDocumentStore } from "@/entities/vdoc-document";
@@ -35,7 +35,8 @@ export interface SlotFrameProps {
  * 캔버스 슬롯 하나를 감싸는 틀 (Phase 3):
  * - 승인 대기 변경안이 있으면 그 자리에서 diff 검토 (`SlotChangeReview`)
  * - 채움 상태: 빈 칸(점선) · AI 초안(보라 배지 — 눌러서 검증) · 검증됨(초록)
- * - 근거 역방향 강조: RM 에서 자료를 가리키면 그 자료를 쓰는 칸이 빛난다 (`evidence-focus`)
+ * - N4: AI 초안 칸에는 근거 수 칩을 기본 노출 (근거 없음은 주황)
+ * - 근거 역방향 강조: 자료함에서 자료를 가리키면 그 자료를 쓰는 칸이 빛난다 (`evidence-focus`)
  */
 export const SlotFrame: React.FC<SlotFrameProps> = ({ slot, children, onOpenEvidence }) => {
   const docId = useStudioDocumentStore((s) => s.activeDocId);
@@ -54,6 +55,12 @@ export const SlotFrame: React.FC<SlotFrameProps> = ({ slot, children, onOpenEvid
     const d = s.docs.find((x) => x.docId === docId);
     const bad = (d?.evidenceLinks ?? []).filter((l) => l.slotId === slot.slotId && l.status && l.status !== "ok");
     return bad.map((l) => `${l.status}:${l.locator.label}`).join("|");
+  });
+
+  // N4 (스마트 공개): AI 가 쓴 칸은 근거 수를 기본으로 보여 준다 — 눌러야 보이던 근거를 겉으로.
+  const evidenceCount = useStudioDocumentStore((s) => {
+    const d = s.docs.find((x) => x.docId === docId);
+    return d ? evidenceForSlot(d, slot.slotId).filter((l) => l.status !== "missing").length : 0;
   });
 
   const ring = highlighted
@@ -167,6 +174,21 @@ export const SlotFrame: React.FC<SlotFrameProps> = ({ slot, children, onOpenEvid
         >
           근거 변경됨
         </button>
+      )}
+      {drafting && state === "ai-draft" && !staged && (
+        <span
+          data-testid={`slot-evidence-count-${slot.slotId}`}
+          title={
+            evidenceCount > 0
+              ? `이 칸은 근거 자료 ${evidenceCount}개에 기대어 썼어요 — 칸을 고르면 오른쪽 자료함에 근거가 펼쳐져요`
+              : "근거 자료 없이 AI 가 쓴 칸이에요 — 사실 · 수치는 한 번 더 확인하세요"
+          }
+          className={`absolute right-9 -top-2 z-10 px-1.5 py-px rounded-full border text-[9px] font-semibold shadow-2xs select-none ${
+            evidenceCount > 0 ? "bg-emerald-50 border-emerald-200 text-emerald-700" : "bg-orange-50 border-orange-200 text-orange-700"
+          }`}
+        >
+          {evidenceCount > 0 ? `근거 ${evidenceCount}` : "근거 없음"}
+        </span>
       )}
       {drafting && (state === "ai-draft" || state === "verified") && !staged && (
         <button

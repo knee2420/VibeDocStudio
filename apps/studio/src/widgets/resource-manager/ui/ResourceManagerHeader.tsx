@@ -54,7 +54,7 @@ export const ResourceManagerHeader: React.FC<Props> = ({
           </button>
         )}
         <span className="font-semibold text-[12.5px] text-[#18181b] tracking-tight truncate">
-          Resource Manager
+          자료함
         </span>
         <span
           className="px-1.5 py-0.5 rounded bg-[#f4f4f5] text-[#71717a] text-[10px] font-medium tabular-nums"
@@ -76,7 +76,7 @@ export const ResourceManagerHeader: React.FC<Props> = ({
               ? "bg-[#18181b] text-white"
               : "hover:bg-[#f4f4f5] text-[#52525b]"
           }`}
-          title="초점 따라가기 — 캔버스에서 칸을 고르면 그 칸의 근거 자료로 RM 이 펼쳐지고 스크롤합니다 (체크는 바꾸지 않음)"
+          title="초점 따라가기 — 캔버스에서 칸을 고르면 그 칸의 근거 자료로 자료함가 펼쳐지고 스크롤합니다 (체크는 바꾸지 않음)"
         >
           <Crosshair className="w-3 h-3" />
           {focusCount > 0 ? `초점 ${focusCount}` : "초점"}

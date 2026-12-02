@@ -178,7 +178,7 @@ export function useOutlineRowActions({ activeDocId, getVisibleOrder, setRenaming
     },
     deleteDocument: (node) => {
       if (!node.targetDocId) return;
-      if (!window.confirm(`「${node.title}」 문서를 지웁니다. 되돌릴 수 없습니다.`)) return;
+      // S7: 확인창 대신 되돌리기 — 지운 문서는 Ctrl+Z · 되돌리기 안내로 다시 살아난다.
       void documentLifecycle().deleteDocument(node.targetDocId).catch(reportError);
     },
     toggleHidden: (node) => useWorkspaceSessionStore.getState().toggleNodeHidden(node.nodeId),

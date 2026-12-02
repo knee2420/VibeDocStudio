@@ -201,7 +201,7 @@ export const AssetDetailPopover: React.FC<AssetDetailPopoverProps> = ({
             ))}
           </div>
           <p className="mt-2 text-[10.5px] leading-4 text-black/40">
-            만든 사람이 노출한 값만 바꿀 수 있어요. 나머지는 넣은 뒤 인스펙터에서 고치세요.
+            만든 사람이 노출한 값만 바꿀 수 있어요. 나머지는 넣은 뒤 오른쪽 속성 패널에서 고치세요.
           </p>
         </div>
       )}

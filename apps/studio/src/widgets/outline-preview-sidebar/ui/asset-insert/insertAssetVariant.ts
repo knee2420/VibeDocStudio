@@ -3,6 +3,7 @@ import {
   buildAssetVariant,
   exposedPropertiesFor,
   useAssetLibraryStore,
+  useAssetUsageStore,
   type AssetPropertyValues,
   type AssetSource,
   type AssetVariantId,
@@ -27,6 +28,7 @@ export function insertAssetVariant(
   const ids = useAssetLibraryStore.getState().insertSnapshotsIntoPage(snapshots, pageId, undefined, label);
   const last = ids.at(-1);
   if (!last) return false;
+  useAssetUsageStore.getState().record(source); // N6: 실제로 넣은 횟수만 센다
   useSlotSelectionStore.getState().setSelectedBlockId(last);
   revealCanvasElement({ blockId: last, onlyIfHidden: true });
   return true;

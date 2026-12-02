@@ -43,7 +43,7 @@ export const SlotInlineComposerHost: React.FC<SlotInlineComposerHostProps> = ({
         ? selectionSurface(composerRange, onApplySlotContent, onAiEditedSelection)
         : {
             id: "slot-richtext",
-            targetLabel: (slot) => `타겟 슬롯: ${slot.label}`,
+            targetLabel: (slot) => `타겟 칸: ${slot.label}`,
             toContexts: (slot) => {
               const doc = selectActiveDocument(useStudioDocumentStore.getState());
               return doc ? [slotContext(doc, slot)] : [];
@@ -63,8 +63,8 @@ export const SlotInlineComposerHost: React.FC<SlotInlineComposerHostProps> = ({
       initialInstruction={composerPrompt ?? undefined}
       placeholder={
         boundChunks.length > 0
-          ? `연결된 백데이터(${boundChunks.length}건)를 바탕으로 이 슬롯을 어떻게 작성·수정할까요?`
-          : "이 슬롯에 들어갈 내용을 지시하세요 (예: 3줄 개조식으로 핵심만 요약해줘)..."
+          ? `연결된 근거 자료(${boundChunks.length}건)를 바탕으로 이 칸을 어떻게 작성·수정할까요?`
+          : "이 칸에 들어갈 내용을 지시하세요 (예: 3줄 개조식으로 핵심만 요약해줘)..."
       }
       extraChips={
         <>
@@ -85,9 +85,9 @@ export const SlotInlineComposerHost: React.FC<SlotInlineComposerHostProps> = ({
               type="button"
               onClick={() => openRightPanel("inspector")}
               className="fig-prompt-chip fig-prompt-chip-muted hover:!text-black/80"
-              title="인스펙터에서 이 슬롯에 백데이터 연결"
+              title="속성 패널에서 이 칸에 근거 자료 연결"
             >
-              <Paperclip className="w-3 h-3" />백데이터 연결
+              <Paperclip className="w-3 h-3" />근거 자료 연결
             </button>
           )}
           {targetSlot.constraints?.maxLines && (
@@ -100,7 +100,7 @@ export const SlotInlineComposerHost: React.FC<SlotInlineComposerHostProps> = ({
       onClose={() => setComposerOpenSlotId(null)}
       onEscalate={({ instruction, contexts, result }) => {
         const tail = result ? `\n\n(인라인 초안)\n${result}` : "";
-        composerController.setDraft(`${instruction || `'${targetSlot.label}' 슬롯을 함께 다듬어줘`}${tail}`, contexts);
+        composerController.setDraft(`${instruction || `'${targetSlot.label}' 칸을 함께 다듬어줘`}${tail}`, contexts);
         openRightPanel("composer");
         setComposerOpenSlotId(null);
       }}

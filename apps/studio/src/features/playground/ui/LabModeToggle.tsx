@@ -43,7 +43,7 @@ export const LabModeToggle: React.FC = () => {
         aria-pressed={lab}
         data-testid="lab-mode-enter-btn"
         onClick={() => !lab && labMode.enter()}
-        title="실험실 모드 — 원본을 건드리지 않고 써 보기 (플레이그라운드)"
+        title="실험실 모드 — 원본을 건드리지 않고 써 보기"
         className={`relative z-10 flex-1 h-full rounded-[7px] flex items-center justify-center cursor-pointer transition-colors ${
           lab ? "text-white" : "text-black/45 hover:text-black/80"
         }`}

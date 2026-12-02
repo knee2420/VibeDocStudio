@@ -411,7 +411,7 @@ export const SlotFormattingSubToolbar: React.FC<SlotFormattingSubToolbarProps> =
             <button
               type="button"
               onClick={() => openRightPanel("inspector")}
-              title="연결된 백데이터 원문 보기"
+              title="연결된 근거 자료 원문 보기"
               className="inline-flex h-7 items-center gap-0.5 rounded-md bg-slate-100 px-1.5 font-semibold hover:bg-slate-200 cursor-pointer"
             >
               <Paperclip className="w-3 h-3" />
@@ -421,7 +421,7 @@ export const SlotFormattingSubToolbar: React.FC<SlotFormattingSubToolbarProps> =
           <button
             type="button"
             onClick={() => toggleComposerForSlot(currentSlot.slotId)}
-            title="이 슬롯에 AI Composer 열기 (Ctrl+K)"
+            title="이 칸에 AI 도우미 열기 (Ctrl+K)"
             className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-amber-400 text-slate-950 hover:bg-amber-300 cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5" />

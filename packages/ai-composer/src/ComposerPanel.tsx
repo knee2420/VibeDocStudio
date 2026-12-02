@@ -255,6 +255,10 @@ const ComposerHeader: React.FC<{
   const offline = engines ? !engines.externalLlmEnabled : false;
   const warm = engines && current ? engines.warmPool?.[current.model] : undefined;
   const ModeIcon = MODE_META[state.mode].icon;
+  // S4 슬러지 해소: 엔진 · 모델 · 권한 모드 같은 기술 선택은 기본으로 접어 둔다 (똑똑한 기본값이 이미 있음).
+  // 요약 한 줄만 보이고, 바꾸고 싶은 사람만 펼친다. 연결 오류가 있으면 저절로 펼친다.
+  const [showEngine, setShowEngine] = React.useState(false);
+  const currentModelName = models.find((m) => m.id === current?.model)?.name ?? current?.model ?? "기본 엔진";
 
   return (
     <div className="px-3 py-2 border-b border-slate-200 bg-white shrink-0 space-y-1.5">
@@ -263,7 +267,7 @@ const ComposerHeader: React.FC<{
           <span className="w-6 h-6 rounded-lg bg-[#f4f4f5] border border-[#e4e4e7] flex items-center justify-center shrink-0">
             <Sparkles className="w-3.5 h-3.5 text-[#18181b]" />
           </span>
-          <span className="text-[13px] font-bold text-slate-900">AI Composer</span>
+          <span className="text-[13px] font-bold text-[#18181b]">AI 도우미</span>
           {state.sessionId && <span className="text-[10px] font-mono text-slate-400 truncate">{state.sessionId.slice(-6)}</span>}
         </div>
         <div className="flex items-center gap-0.5 shrink-0">
@@ -280,6 +284,22 @@ const ComposerHeader: React.FC<{
         </div>
       </div>
 
+      <button
+        type="button"
+        data-testid="composer-engine-toggle"
+        onClick={() => setShowEngine((v) => !v)}
+        aria-expanded={showEngine || Boolean(enginesError)}
+        title="AI 도우미가 쓰는 AI 엔진과 반영 방식 — 바꿀 때만 펼치세요"
+        className="w-full flex items-center gap-1 text-[10.5px] text-slate-500 hover:text-slate-800 cursor-pointer"
+      >
+        <ModeIcon className="w-3 h-3 shrink-0" />
+        <span className="truncate">
+          {MODE_META[state.mode].label} · {offline ? "오프라인" : currentModelName}
+        </span>
+        <span className="ml-auto shrink-0">{showEngine ? "접기 ▴" : "바꾸기 ▾"}</span>
+      </button>
+
+      {(showEngine || enginesError) && (
       <div className="flex items-center gap-1.5 text-[11px]">
         {offline ? (
           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
@@ -355,6 +375,7 @@ const ComposerHeader: React.FC<{
           <ModeIcon className="w-3 h-3 absolute left-1.5 top-1.5 text-slate-500 pointer-events-none" />
         </div>
       </div>
+      )}
       {enginesError && <div className="text-[10.5px] text-rose-600">AI 서버 연결 실패: {enginesError}</div>}
     </div>
   );
@@ -671,15 +692,40 @@ const Collapsible: React.FC<{ title: string; body: string; defaultOpen?: boolean
 };
 
 const EmptyState: React.FC<{ suggestions: ComposerSuggestion[]; onPick(prompt: string): void }> = ({ suggestions, onPick }) => (
-  <div className="h-full flex flex-col items-center justify-center text-center px-4 py-8">
-    <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center mb-3 shadow-md">
-      <Sparkles className="w-5 h-5 text-white" />
+  <div className="h-full flex flex-col items-center justify-center text-center px-4 py-6">
+    <div className="w-10 h-10 rounded-xl bg-[#f4f4f5] border border-[#e4e4e7] flex items-center justify-center mb-3">
+      <Sparkles className="w-5 h-5 text-[#18181b]" />
     </div>
-    <div className="text-[13px] font-bold text-slate-900 mb-1">워크스페이스 AI Composer</div>
-    <p className="text-[11.5px] text-slate-500 leading-relaxed mb-4 max-w-[280px]">
-      문서 구조를 읽고, 슬롯을 찾아 이동하고, 변경안을 Staged 대기열에 올립니다. <span className="font-mono">@</span> 로 슬롯 ·
-      참조 · 백데이터를 첨부하고 <span className="font-mono">/</span> 로 명령을 고르세요.
+    <div className="text-[13.5px] font-semibold text-[#18181b] mb-1">AI 도우미가 대기 중이에요</div>
+    <p className="text-[11.5px] text-[#6b6962] leading-relaxed mb-4 max-w-[270px]">
+      원본을 바로 덮어쓰지 않고 제안만 올려 드립니다. 아래 순서대로 시작해 보세요.
     </p>
+
+    {/* 3단계 시작 안내 카드 (작업기억 부하 최소화) */}
+    <div className="w-full mb-4 rounded-xl border border-[#e4e4e7] bg-[#fafafa] p-2.5 text-left space-y-1.5 text-[11px]">
+      <div className="flex items-start gap-2">
+        <span className="w-4 h-4 rounded-full bg-[#18181b] text-white text-[9.5px] font-semibold flex items-center justify-center shrink-0 mt-0.5">1</span>
+        <div>
+          <span className="font-semibold text-[#18181b]">자료 넣기</span>
+          <span className="text-[#6b6962]"> — 우측 [자료] 탭에 내 기획안·팩트 자료를 넣으세요</span>
+        </div>
+      </div>
+      <div className="flex items-start gap-2">
+        <span className="w-4 h-4 rounded-full bg-[#18181b] text-white text-[9.5px] font-semibold flex items-center justify-center shrink-0 mt-0.5">2</span>
+        <div>
+          <span className="font-semibold text-[#18181b]">레퍼런스 고르기</span>
+          <span className="text-[#6b6962]"> — 좌측 [레퍼런스] 탭에서 닮고 싶은 문서를 체크하세요</span>
+        </div>
+      </div>
+      <div className="flex items-start gap-2">
+        <span className="w-4 h-4 rounded-full bg-[#18181b] text-white text-[9.5px] font-semibold flex items-center justify-center shrink-0 mt-0.5">3</span>
+        <div>
+          <span className="font-semibold text-[#18181b]">한 줄 지시하기</span>
+          <span className="text-[#6b6962]"> — 아래 입력창에 원하는 방향을 말하면 초안을 만들어 드려요</span>
+        </div>
+      </div>
+    </div>
+
     <div className="w-full space-y-1.5">
       {suggestions.map((s) => (
         <button
@@ -687,7 +733,7 @@ const EmptyState: React.FC<{ suggestions: ComposerSuggestion[]; onPick(prompt: s
           key={s.label}
           data-testid="composer-suggestion"
           onClick={() => onPick(s.prompt)}
-          className="w-full text-left px-3 py-2 rounded-xl border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/50 text-[12px] text-slate-700 cursor-pointer transition"
+          className="w-full text-left px-3 py-2 rounded-lg border border-[#e4e4e7] bg-white hover:bg-[#f4f4f5] text-[11.5px] text-[#18181b] cursor-pointer transition"
         >
           {s.label}
         </button>

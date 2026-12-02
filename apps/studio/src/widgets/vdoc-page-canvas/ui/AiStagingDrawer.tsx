@@ -6,13 +6,17 @@ import { getBlockSlotIds } from "@vibe/vdoc-schema";
 import { useAiStagingStore } from "@/entities/ai-staging";
 import { useStudioDocumentStore } from "@/entities/vdoc-document";
 import { attachable, stagedRef } from "@/features/ai-workspace";
-import { ProposalCandidateBar, useStageAiChanges } from "@/features/stage-ai-changes";
+import { computeImpact, describeImpact, evidenceCount, ProposalCandidateBar, useStageAiChanges } from "@/features/stage-ai-changes";
 
 /**
  * Manyfast 스타일 하단 플로팅 AI 검토 필 (Review Bar):
  * - 캔버스 상단에 줄을 늘리지 않고, 하단 플로팅 툴바 바로 위(bottom-[68px])에
  *   깔끔한 화이트 필로 떠서 툴바와 절대 겹치지 않는다.
- * - `[일괄처리 ▾ | ‹ 1/N 수정 · 요약 › | × 거절 | ✓ 승인]`
+ * - `[일괄처리 ▾ | ‹ 1/N 수정 · 요약 · 근거 › | × 거절 | ✓ 반영]`
+ * - N3: 반영 전에 영향 범위("반영하면 칸 3개 · 2쪽")를 보여 준다.
+ * - N4: 제안마다 근거 수를 기본 노출, 근거가 없으면 주황 "근거 없음".
+ * - S1: 같은 행동은 한 단어 — 화면 어디서나 "반영" (예전: 승인 · 적용 · 반영 혼용).
+ * - S6: 거절 · 모두 거절도 되돌리기(Ctrl+Z)로 다시 살아난다.
  */
 export const AiStagingDrawer: React.FC = () => {
   const reviewOpen = useAiStagingStore((s) => s.reviewOpen);
@@ -51,6 +55,10 @@ export const AiStagingDrawer: React.FC = () => {
   }
 
   const activeDiff = stagingQueue[cursor] ?? stagingQueue[0];
+  const docState = useStudioDocumentStore.getState();
+  const allImpact = describeImpact(computeImpact(stagingQueue, docState.docs, docState.activeDocId));
+  const oneImpact = activeDiff ? describeImpact(computeImpact([activeDiff], docState.docs, docState.activeDocId)) : "";
+  const activeEvidence = activeDiff ? evidenceCount(activeDiff) : 0;
   const isNew = activeDiff ? !activeDiff.beforeSummary?.trim() : false;
 
   const jumpTo = (index: number) => {
@@ -105,7 +113,9 @@ export const AiStagingDrawer: React.FC = () => {
       {batchOpen && stagingQueue.length > 0 && (
         <div className="pointer-events-auto w-[420px] max-w-[90vw] max-h-64 overflow-y-auto rounded-xl border border-[#e6e6e8] bg-white/98 backdrop-blur-md shadow-[0_12px_32px_rgba(0,0,0,0.12)] p-2 space-y-1.5">
           <div className="flex items-center justify-between px-1.5 pb-1.5 border-b border-[#e6e6e8]">
-            <span className="text-[11px] font-semibold text-[#6e6e73]">제안 {stagingQueue.length}건 일괄처리</span>
+            <span className="text-[11px] font-semibold text-[#6e6e73]" data-testid="staging-impact-all">
+              제안 {stagingQueue.length}건{allImpact ? ` · 반영하면 ${allImpact} 바뀜` : ""}
+            </span>
             <div className="flex items-center gap-1">
               <button
                 type="button"
@@ -114,6 +124,7 @@ export const AiStagingDrawer: React.FC = () => {
                   rejectAllStagedChanges();
                   setBatchOpen(false);
                 }}
+                title="모두 거절 — 실수했다면 되돌리기(Ctrl+Z)로 다시 살릴 수 있어요"
                 className="h-6 px-2 rounded-md border border-[#e6e6e8] bg-white hover:bg-[#f7f7f8] text-[#6e6e73] hover:text-[#18181b] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition"
               >
                 <X className="w-3 h-3" />
@@ -129,7 +140,7 @@ export const AiStagingDrawer: React.FC = () => {
                 className="h-6 px-2.5 rounded-md bg-[var(--vds-accent)] hover:bg-[var(--vds-accent-hover)] text-white text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition"
               >
                 <CheckCheck className="w-3 h-3" />
-                모두 승인 ({stagingQueue.length})
+                모두 반영 ({stagingQueue.length})
               </button>
             </div>
           </div>
@@ -156,6 +167,7 @@ export const AiStagingDrawer: React.FC = () => {
                       {itemNew ? "신규" : "수정"}
                     </span>
                     <span className="truncate text-[#18181b]">{diff.afterSummary || diff.beforeSummary}</span>
+                    <EvidenceChip count={evidenceCount(diff)} />
                   </div>
                   <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
                     <button
@@ -172,7 +184,7 @@ export const AiStagingDrawer: React.FC = () => {
                       data-testid={`accept-staged-btn-${diff.diffId}`}
                       onClick={() => void acceptStagedChange(diff)}
                       className="w-6 h-6 rounded-md bg-[var(--vds-accent)] hover:bg-[var(--vds-accent-hover)] text-white flex items-center justify-center cursor-pointer transition"
-                      title="승인"
+                      title="반영"
                     >
                       <Check className="w-3 h-3 stroke-[2.5]" />
                     </button>
@@ -232,6 +244,13 @@ export const AiStagingDrawer: React.FC = () => {
               </button>
             )}
 
+            {activeDiff && <EvidenceChip count={activeEvidence} />}
+            {oneImpact && (
+              <span data-testid="staging-impact-one" className="text-[10.5px] text-[#6e6e73] shrink-0" title="이 제안을 반영하면 바뀌는 범위">
+                {oneImpact}
+              </span>
+            )}
+
             <button
               type="button"
               onClick={() => jumpTo(cursor + 1)}
@@ -243,7 +262,7 @@ export const AiStagingDrawer: React.FC = () => {
 
             <div className="w-px h-4 bg-[#e6e6e8] shrink-0" />
 
-            {/* 현재 제안 거절 / 승인 */}
+            {/* 현재 제안 거절 / 반영 */}
             {activeDiff && (
               <>
                 <button
@@ -260,7 +279,7 @@ export const AiStagingDrawer: React.FC = () => {
                   className="h-7 px-3 rounded-full bg-[var(--vds-accent)] hover:bg-[var(--vds-accent-hover)] text-white text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer transition shrink-0"
                 >
                   <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                  승인
+                  반영
                 </button>
               </>
             )}
@@ -286,3 +305,23 @@ export const AiStagingDrawer: React.FC = () => {
     </div>
   );
 };
+
+/** N4: 근거 수 칩 — 근거가 없으면 주황으로 "근거 없음"을 띄워 한 번 더 보게 한다. */
+const EvidenceChip: React.FC<{ count: number }> = ({ count }) =>
+  count > 0 ? (
+    <span
+      data-testid="staged-evidence-chip"
+      title="이 제안이 기댄 근거 자료 수"
+      className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-semibold shrink-0"
+    >
+      근거 {count}
+    </span>
+  ) : (
+    <span
+      data-testid="staged-evidence-chip"
+      title="근거 자료 없이 쓴 제안이에요 — 사실·수치는 한 번 더 확인하세요"
+      className="px-1.5 py-0.5 rounded bg-orange-50 text-orange-700 border border-orange-200 text-[10px] font-semibold shrink-0"
+    >
+      근거 없음
+    </span>
+  );

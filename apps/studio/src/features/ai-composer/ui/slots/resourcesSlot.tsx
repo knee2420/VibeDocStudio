@@ -107,7 +107,7 @@ function computeActiveCounts(
 
 export const resourcesSlot: ContextSlot = {
   id: "resources",
-  label: "리소스",
+  label: "자료",
   icon: <FolderTree className="w-3 h-3" />,
   tone: "violet",
   testIds: {
@@ -336,9 +336,9 @@ export const resourcesSlot: ContextSlot = {
     }, [sourcesOn, totalActive, totalLeaves, usableDecks.length]);
 
     const tooltip = useMemo(() => {
-      if (!sourcesOn) return "리소스 꺼짐 — AI가 리소스를 참고하지 않습니다 (클릭하여 켜기)";
+      if (!sourcesOn) return "자료 꺼짐 — AI가 자료를 참고하지 않습니다 (클릭하여 켜기)";
       if (totalLeaves === 0 && usableDecks.length === 0) {
-        return "선택된 리소스 없음 — 눌러서 원본/지식 덱 선택";
+        return "선택된 자료 없음 — 눌러서 원본/지식 덱 선택";
       }
       const parts: string[] = [];
       if (totalActive > 0) {
@@ -347,15 +347,15 @@ export const resourcesSlot: ContextSlot = {
       if (usableDecks.length > 0) {
         parts.push(`덱 ${usableDecks.length}개`);
       }
-      return `AI 참고 리소스: ${parts.join(" · ")}\n눌러서 변경`;
+      return `AI 참고 자료: ${parts.join(" · ")}\n눌러서 변경`;
     }, [sourcesOn, totalActive, totalLeaves, usableDecks.length]);
 
     const sections: SlotSection[] = [
       {
         kind: "tri-tree",
-        title: "원본 리소스 (RM)",
+        title: "원본 자료 (자료함)",
         nodes: triTreeNodes,
-        emptyText: "RM 에서 원본을 체크하세요.",
+        emptyText: "자료함에서 원본을 체크하세요.",
       },
       {
         kind: "check-list",
@@ -389,9 +389,9 @@ export const resourcesSlot: ContextSlot = {
       },
       sections,
       footer: {
-        hint: "파일 하나하나는 RM 에서 · 이번 질문만은 @",
+        hint: "파일 하나하나는 자료함에서 · 이번 질문만은 @",
         manage: {
-          label: "RM 열기 →",
+          label: "자료함 열기 →",
           onClick: () => {
             useWorkspaceLayoutStore.getState().openRightPanel("resource-manager");
           },

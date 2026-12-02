@@ -1,6 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Archive,
+  ArchiveRestore,
   ArrowLeft,
+  CalendarClock,
   ChevronLeft,
   Copy,
   FileText,
@@ -17,8 +20,17 @@ import type { VDocDocument } from "@vibe/vdoc-schema";
 import { selectActiveDocument, useStudioDocumentStore } from "@/entities/vdoc-document";
 import { selectActiveProject, useProjectStore } from "@/entities/vdoc-project";
 import { setSplitDragData, useWorkspaceLayoutStore } from "@/entities/workspace-layout";
-import { playgroundActions, usePlaygroundDocIds, usePlaygroundDocs, usePlaygroundSettings } from "@/features/playground";
-import { errorMessage } from "@/shared/lib";
+import {
+  deadlineLabel,
+  isStaleDraft,
+  playgroundActions,
+  STALE_DAYS,
+  useDraftTidyStore,
+  usePlaygroundDocIds,
+  usePlaygroundDocs,
+  usePlaygroundSettings,
+} from "@/features/playground";
+import { errorMessage, useHistoryStore } from "@/shared/lib";
 
 import { OutlineExplorer } from "./OutlineExplorer";
 
@@ -40,7 +52,14 @@ const relativeTime = (iso: string | undefined) => {
  * 합치기 · 프로젝트에 넣기는 다음 단계에서 이 목록의 ⋯ 메뉴에 붙는다.
  */
 export const PlaygroundSidebarPanel: React.FC = () => {
-  const drafts = usePlaygroundDocs();
+  const allDrafts = usePlaygroundDocs();
+  // N8: 보관한 초안은 목록에서 빼고 아래 보관함으로 (삭제가 아니라 언제든 꺼낼 수 있게)
+  const archivedIds = useDraftTidyStore((s) => s.archived);
+  const deadlines = useDraftTidyStore((s) => s.deadlines);
+  const archivedSet = new Set(archivedIds);
+  const drafts = allDrafts.filter((d) => !archivedSet.has(d.docId));
+  const archivedDrafts = allDrafts.filter((d) => archivedSet.has(d.docId));
+  const [showArchive, setShowArchive] = useState(false);
   const playgroundIds = usePlaygroundDocIds();
   const activeDoc = useStudioDocumentStore(selectActiveDocument);
   const activePageId = useStudioDocumentStore((s) => s.activePageId);
@@ -81,7 +100,7 @@ export const PlaygroundSidebarPanel: React.FC = () => {
     try {
       await task();
     } catch (err) {
-      setError(errorMessage(err, "플레이그라운드 작업을 하지 못했어요."));
+      setError(errorMessage(err, "실험실 작업을 하지 못했어요."));
     } finally {
       setBusy(false);
     }
@@ -114,8 +133,23 @@ export const PlaygroundSidebarPanel: React.FC = () => {
     </>
   );
 
+  /** N8: 보관도 되돌리기(Ctrl+Z)로 꺼낼 수 있게 이력에 남긴다. */
+  const archiveWithUndo = (docIds: string[]) => {
+    if (docIds.length === 0) return;
+    useDraftTidyStore.getState().archive(docIds);
+    useHistoryStore.getState().push({
+      label: `초안 ${docIds.length}개 보관 — 보관함에서 언제든 꺼낼 수 있어요`,
+      scope: "project",
+      undo: () => docIds.forEach((id) => useDraftTidyStore.getState().unarchive(id)),
+      redo: () => useDraftTidyStore.getState().archive(docIds),
+    });
+  };
+  const staleIds = drafts.filter((d) => d.docId !== activeDoc?.docId && isStaleDraft(d.updatedAt)).map((d) => d.docId);
+
   const renderRow = (doc: VDocDocument) => {
     const active = activeDoc?.docId === doc.docId;
+    const stale = !active && isStaleDraft(doc.updatedAt);
+    const deadline = deadlines[doc.docId] ? deadlineLabel(deadlines[doc.docId]) : null;
     const from = doc.origin?.copiedFrom;
     const isMemo = doc.surface?.kind === "scroll" && !from;
     const kind = from ? `원본: ${from.title}${from.pageIds?.length ? "에서 일부" : ""}` : isMemo ? "메모" : "초안";
@@ -155,9 +189,10 @@ export const PlaygroundSidebarPanel: React.FC = () => {
         }}
         data-testid={`playground-row-${doc.docId}`}
         title="클릭해 열기 · 캔버스로 끌어다 놓아 나란히 비교"
+        data-stale={stale || undefined}
         className={`group relative flex items-start gap-2 px-2 py-1.5 rounded-md cursor-pointer ${
           active ? "bg-[var(--vds-accent-soft)] ring-1 ring-[var(--vds-accent-border)]" : "hover:bg-[var(--vds-hover)]"
-        }`}
+        } ${stale ? "opacity-60 hover:opacity-100" : ""}`}
         onClick={() => playgroundActions.open(doc.docId)}
         onDoubleClick={() => setRenaming({ docId: doc.docId, title: doc.title })}
       >
@@ -167,6 +202,34 @@ export const PlaygroundSidebarPanel: React.FC = () => {
           <div className="text-[10.5px] text-slate-400 truncate">
             {kind} · {doc.pages.length}쪽 · {relativeTime(doc.updatedAt)}
           </div>
+          {deadline && (
+            <span
+              data-testid={`playground-deadline-${doc.docId}`}
+              className={`mt-0.5 inline-block px-1.5 py-px rounded text-[9.5px] font-semibold ${deadline.overdue ? "bg-rose-50 text-rose-700" : "bg-slate-100 text-slate-600"}`}
+            >
+              {deadline.text}
+            </span>
+          )}
+          {stale && (
+            <div className="mt-1 flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                data-testid={`playground-continue-${doc.docId}`}
+                onClick={() => playgroundActions.open(doc.docId)}
+                className="h-5 px-1.5 rounded border border-slate-200 bg-white text-[10.5px] text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                이어서 쓰기
+              </button>
+              <button
+                type="button"
+                data-testid={`playground-archive-${doc.docId}`}
+                onClick={() => archiveWithUndo([doc.docId])}
+                className="h-5 px-1.5 rounded text-[10.5px] text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                보관
+              </button>
+            </div>
+          )}
         </div>
         <button
           type="button"
@@ -194,9 +257,36 @@ export const PlaygroundSidebarPanel: React.FC = () => {
             </button>
             <button
               type="button"
+              className="fig-menu-item"
+              onClick={() => {
+                setRowMenu(null);
+                const days = window.prompt("며칠 안에 끝낼까요? (숫자, 비우면 마감 지우기)", "3");
+                if (days === null) return;
+                const n = Number(days.trim());
+                useDraftTidyStore
+                  .getState()
+                  .setDeadline(doc.docId, days.trim() && Number.isFinite(n) && n >= 0 ? new Date(Date.now() + n * 86400000).toISOString() : null);
+              }}
+            >
+              <CalendarClock className="w-3 h-3" />
+              {deadlines[doc.docId] ? "마감 바꾸기" : "마감 정하기 (선택)"}
+            </button>
+            <button
+              type="button"
+              className="fig-menu-item"
+              onClick={() => {
+                setRowMenu(null);
+                archiveWithUndo([doc.docId]);
+              }}
+            >
+              <Archive className="w-3 h-3" />
+              보관하기
+            </button>
+            <button
+              type="button"
               className="fig-menu-item text-red-600"
               onClick={() => {
-                if (window.confirm(`'${doc.title}'을(를) 플레이그라운드에서 지울까요? 원본 문서는 그대로예요.`)) {
+                if (window.confirm(`'${doc.title}'을(를) 실험실에서 지울까요? 원본 문서는 그대로예요.\n(지우지 않고 남겨 두려면 '보관하기'를 쓰세요)`)) {
                   void run(() => playgroundActions.remove(doc.docId));
                 } else setRowMenu(null);
               }}
@@ -215,7 +305,7 @@ export const PlaygroundSidebarPanel: React.FC = () => {
       <div className="h-10 px-3 border-b border-slate-200/90 flex items-center justify-between shrink-0">
         <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold">
           <FlaskConical className="w-3.5 h-3.5 text-[var(--vds-accent)]" />
-          플레이그라운드
+          실험실
         </span>
         <div className="flex items-center gap-0.5">
           <div className="relative" ref={menuOpen ? menuRef : undefined}>
@@ -284,10 +374,51 @@ export const PlaygroundSidebarPanel: React.FC = () => {
         ) : (
           <div className="space-y-0.5">
             <div className="px-1 mb-1 flex items-center justify-between text-[11px] font-semibold text-slate-500">
-              <span>내 실험</span>
+              <span>실험 목록</span>
               <span className="font-mono text-[10px] text-slate-400">{drafts.length}</span>
             </div>
+            {staleIds.length > 0 && (
+              <div data-testid="playground-stale-notice" className="mx-1 mb-1.5 rounded-md bg-amber-50 border border-amber-200 px-2 py-1.5 text-[11px] text-amber-900 flex items-center justify-between gap-2">
+                <span>{STALE_DAYS}일 넘게 안 고친 초안 {staleIds.length}개 — 정리할까요?</span>
+                <button
+                  type="button"
+                  data-testid="playground-archive-stale"
+                  onClick={() => archiveWithUndo(staleIds)}
+                  className="shrink-0 h-5 px-1.5 rounded bg-white border border-amber-300 text-[10.5px] hover:bg-amber-100 cursor-pointer"
+                >
+                  모두 보관
+                </button>
+              </div>
+            )}
             {drafts.map(renderRow)}
+          </div>
+        )}
+        {archivedDrafts.length > 0 && (
+          <div className="space-y-0.5" data-testid="playground-archive">
+            <button
+              type="button"
+              onClick={() => setShowArchive((v) => !v)}
+              className="w-full px-1 flex items-center justify-between text-[11px] font-semibold text-slate-400 hover:text-slate-600 cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1">
+                <Archive className="w-3 h-3" /> 보관함
+              </span>
+              <span className="font-mono text-[10px]">{archivedDrafts.length} {showArchive ? "▴" : "▾"}</span>
+            </button>
+            {showArchive &&
+              archivedDrafts.map((doc) => (
+                <div key={doc.docId} className="flex items-center gap-2 px-2 py-1 rounded-md text-[11.5px] text-slate-500 hover:bg-slate-50">
+                  <span className="flex-1 truncate">{doc.title}</span>
+                  <button
+                    type="button"
+                    onClick={() => useDraftTidyStore.getState().unarchive(doc.docId)}
+                    title="목록으로 꺼내기"
+                    className="fig-icon-btn"
+                  >
+                    <ArchiveRestore className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
           </div>
         )}
         {busy && <div className="text-[11px] text-slate-400 px-1">만드는 중…</div>}
@@ -308,12 +439,12 @@ export const PlaygroundSidebarPanel: React.FC = () => {
             onChange={(e) => setExclude(e.target.checked)}
             className="mt-[3px] accent-[var(--vds-accent)]"
           />
-          <span>여기서 한 대화 · 작업을 백데이터로 쓰지 않기</span>
+          <span>여기서 한 대화 · 작업을 근거 자료로 쓰지 않기</span>
         </label>
         <p className="pl-5 text-[10.5px] leading-[15px] text-slate-400">
           {exclude
-            ? "플레이그라운드 내용이 프로젝트 AI 맥락과 에셋 템플릿에 섞이지 않아요. 가져간 내용만 프로젝트 데이터가 돼요."
-            : "플레이그라운드 문서도 프로젝트 AI가 @로 지정해 쓰고, 에셋 템플릿에도 보여요."}
+            ? "실험실 내용이 프로젝트 AI 맥락과 템플릿에 섞이지 않아요. 가져간 내용만 프로젝트 데이터가 돼요."
+            : "실험실 문서도 프로젝트 AI가 @로 지정해 쓰고, 템플릿에도 보여요."}
         </p>
       </div>
     </div>
@@ -368,11 +499,11 @@ export const PlaygroundOpenNotice: React.FC = () => {
       <div className="p-4 space-y-3 text-[12px] text-slate-600 leading-[18px]">
         <div className="flex items-center gap-2 text-[var(--vds-ink)] font-semibold">
           <FlaskConical className="w-4 h-4 text-[var(--vds-accent)]" />
-          지금은 플레이그라운드 초안을 보고 있어요
+          지금은 실험실 초안을 보고 있어요
         </div>
         <p>
           &lsquo;{activeDoc?.title}&rsquo;은(는) 프로젝트 밖의 실험 문서라 여기(프로젝트 트리)에는 없어요. 쪽과 엘리먼트는
-          플레이그라운드 탭에서 볼 수 있어요.
+          실험실 탭에서 볼 수 있어요.
         </p>
         <div className="grid gap-1.5">
           <button
@@ -381,7 +512,7 @@ export const PlaygroundOpenNotice: React.FC = () => {
             className="h-8 rounded-md bg-[var(--vds-accent)] hover:bg-[var(--vds-accent-hover)] text-white text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <FlaskConical className="w-3.5 h-3.5" />
-            플레이그라운드에서 보기
+            실험실에서 보기
           </button>
           <button
             type="button"

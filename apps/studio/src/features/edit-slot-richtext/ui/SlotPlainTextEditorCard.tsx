@@ -56,7 +56,7 @@ export const SlotPlainTextEditorCard: React.FC<{ slot: VDocSlot }> = ({ slot }) 
         value={text}
         onChange={handleChange}
         disabled={Boolean(slot.constraints?.locked)}
-        placeholder="슬롯 내용을 입력하세요..."
+        placeholder="칸 내용을 입력하세요..."
         className="fig-textarea select-text"
       />
 

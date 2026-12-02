@@ -1,5 +1,5 @@
 import React, { useCallback, useRef, useState } from "react";
-import { GalleryVerticalEnd, LayoutGrid, RefreshCw } from "lucide-react";
+import { ChevronLeft, GalleryVerticalEnd, LayoutGrid, RefreshCw } from "lucide-react";
 
 import type { OutlinerNode } from "@vibe/vdoc-schema";
 
@@ -140,6 +140,15 @@ const ExplorerHeader: React.FC<{
           className="fig-icon-btn"
         >
           <LayoutGrid className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          data-testid="collapse-left-sidebar-btn"
+          onClick={() => useWorkspaceLayoutStore.getState().setLeftSidebarOpen(false)}
+          className="fig-icon-btn"
+          title="좌측 패널 접기"
+        >
+          <ChevronLeft className="w-3.5 h-3.5" />
         </button>
       </div>
     </div>

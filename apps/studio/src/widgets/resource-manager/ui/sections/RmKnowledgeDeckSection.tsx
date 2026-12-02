@@ -91,7 +91,7 @@ const DeckOutline: React.FC<{ deck: KnowledgeDeck; projectId: string }> = ({ dec
                 checked={chosen.has(sec.id)}
                 onClick={(e) => e.stopPropagation()}
                 onChange={(e) => toggleSection(sec.id, e.target.checked)}
-                title="체크한 섹션만 AI Composer · 채우기가 근거로 씁니다"
+                title="체크한 섹션만 AI 도우미 · 채우기가 근거로 씁니다"
                 className="rounded border-slate-300 text-violet-600 focus:ring-violet-500 cursor-pointer w-3.5 h-3.5 shrink-0"
               />
               <span className="truncate">{sec.title}</span>
@@ -269,7 +269,7 @@ export const RmKnowledgeDeckSection: React.FC = () => {
         <div className="flex items-center gap-1.5">
           {isSectionOpen ? <ChevronDown className="w-4 h-4 text-[#71717a]" /> : <ChevronRight className="w-4 h-4 text-[#71717a]" />}
           <Sparkles className="w-3.5 h-3.5 text-[#71717a]" />
-          <span className="text-[12px] font-semibold text-[#18181b] tracking-tight">Knowledge Deck (구조화 지식 덱)</span>
+          <span className="text-[12px] font-semibold text-[#18181b] tracking-tight">지식 덱</span>
         </div>
         <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#f4f4f5] text-[#71717a] tabular-nums">
           {checkedDecks.length}/{decks.length}
@@ -280,7 +280,7 @@ export const RmKnowledgeDeckSection: React.FC = () => {
         <div className="flex flex-col">
           <div className="px-3 py-1.5 border-b border-[var(--vds-border)] flex items-center justify-between gap-2 bg-[#fafafa]">
             <div className="flex items-center gap-2">
-              <label className="flex items-center gap-1.5 text-[11.5px] font-medium text-[#3f3f46] cursor-pointer" title="체크한 덱은 AI Composer 대화에 자동으로 첨부됩니다">
+              <label className="flex items-center gap-1.5 text-[11.5px] font-medium text-[#3f3f46] cursor-pointer" title="체크한 덱은 AI 도우미 대화에 자동으로 첨부됩니다">
                 <input
                   type="checkbox"
                   checked={allChecked}
@@ -297,7 +297,7 @@ export const RmKnowledgeDeckSection: React.FC = () => {
                 title="외부에서 사전 구축된 지식 덱(.deck.json) 불러오기"
               >
                 <Download className="w-3 h-3 text-[#71717a]" />
-                <span>덱 Import</span>
+                <span>지식 덱 불러오기</span>
               </button>
             </div>
             <select
@@ -377,7 +377,7 @@ export const RmKnowledgeDeckSection: React.FC = () => {
                             if (partial) void selectDeckSections(projectId, deck.id, null);
                             else void toggleDeckChoice(projectId, deck.id, e.target.checked);
                           }}
-                          title={partial ? `섹션 ${deck.selectedSections?.length}/${deck.topics.length} 만 사용 중 — 누르면 전부 사용` : "체크하면 AI Composer 가 이 덱을 근거로 탐색합니다"}
+                          title={partial ? `섹션 ${deck.selectedSections?.length}/${deck.topics.length} 만 사용 중 — 누르면 전부 사용` : "체크하면 AI 도우미가 이 덱을 근거로 탐색합니다"}
                           className="rounded border-slate-300 text-violet-600 focus:ring-violet-500 cursor-pointer w-3.5 h-3.5 mt-0.5 shrink-0"
                         />
                         <div className="min-w-0 flex-1">

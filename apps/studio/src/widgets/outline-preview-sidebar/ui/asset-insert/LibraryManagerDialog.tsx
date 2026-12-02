@@ -19,7 +19,7 @@ const TABS: ReadonlyArray<{ id: Tab; label: string }> = [
 /**
  * 라이브러리 관리 (피그마 에셋 패널의 책 아이콘 → 라이브러리 창).
  * 에셋 패널에 보일 템플릿 라이브러리를 켜고 끈다. 커뮤니티 탭은 나중에
- * 다른 사람의 템플릿 · 에셋 라이브러리를 둘러보고 받는 자리로 미리 잡아 둔다.
+ * 다른 사람의 템플릿 라이브러리를 둘러보고 받는 자리로 미리 잡아 둔다.
  */
 export const LibraryManagerDialog: React.FC<{
   docs: readonly VDocDocument[];
@@ -76,12 +76,12 @@ export const LibraryManagerDialog: React.FC<{
           <div className="flex-1 min-w-0 flex flex-col">
             {tab === "file" && (
               <div className="p-4 space-y-2">
-                <p className="text-black/50">이 문서에서 만든 에셋입니다. 다른 문서에서 쓰려면 이 문서를 템플릿으로 추가하세요.</p>
+                <p className="text-black/50">이 문서에서 만든 템플릿입니다. 다른 문서에서 쓰려면 이 문서를 템플릿으로 추가하세요.</p>
                 <div className="flex items-center gap-3 p-2 rounded-lg border border-[var(--fig-border)]">
                   <div className="w-16 h-11 rounded bg-[#f5f5f5]" />
                   <div className="min-w-0">
                     <div className="text-[12.5px] font-medium">이 파일에서 생성됨</div>
-                    <div className="text-black/45">{localAssetCount}개의 에셋</div>
+                    <div className="text-black/45">{localAssetCount}개의 템플릿</div>
                   </div>
                 </div>
               </div>
@@ -140,7 +140,7 @@ export const LibraryManagerDialog: React.FC<{
                 <Globe className="w-7 h-7 text-black/25" />
                 <div className="text-[13px] font-semibold">커뮤니티 라이브러리</div>
                 <p className="max-w-[300px] text-black/50 leading-4">
-                  다른 사람이 올린 템플릿 · 에셋 라이브러리를 둘러보고 받거나, 내 라이브러리를 올리는 곳이 될 예정입니다.
+                  다른 사람이 올린 템플릿 라이브러리를 둘러보고 받거나, 내 라이브러리를 올리는 곳이 될 예정입니다.
                 </p>
               </div>
             )}

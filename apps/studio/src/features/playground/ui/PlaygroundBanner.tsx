@@ -52,8 +52,8 @@ export const PlaygroundBanner: React.FC = () => {
       className="h-8 shrink-0 px-3 flex items-center gap-2 border-b border-[#e6e6e8] bg-[#f7f7f8] text-[11.5px] text-[#18181b]"
     >
       <FlaskConical className="w-3.5 h-3.5 shrink-0 text-[var(--vds-accent-bright)]" />
-      <span className="font-semibold shrink-0">플레이그라운드</span>
-      <span className="text-[#6e6e73] truncate min-w-0">여기서 한 작업은 프로젝트에 영향을 주지 않아요</span>
+      <span className="font-semibold shrink-0">실험실</span>
+      <span className="text-[#6e6e73] truncate min-w-0">원본 문서는 그대로 두고 마음껏 실험하는 공간이에요</span>
       {from && (
         <button
           type="button"
@@ -90,9 +90,9 @@ export const PlaygroundBanner: React.FC = () => {
       )}
       <div className="ml-auto flex items-center gap-2 shrink-0">
         {exclude && (
-          <span className="inline-flex items-center gap-1 text-[#6e6e73]" title="이 공간의 대화 · 작업은 프로젝트 백데이터로 쓰지 않아요">
+          <span className="inline-flex items-center gap-1 text-[#6e6e73]" title="이 공간의 대화 · 작업은 프로젝트 근거 자료로 쓰지 않아요">
             <EyeOff className="w-3 h-3" />
-            백데이터 제외
+            근거 자료에서 제외
           </span>
         )}
         {variant && sourceAlive && (
@@ -105,7 +105,7 @@ export const PlaygroundBanner: React.FC = () => {
             className="inline-flex items-center gap-1 h-5 px-2.5 rounded bg-[var(--vds-accent)] hover:bg-[var(--vds-accent-hover)] text-white font-medium cursor-pointer disabled:opacity-50 transition"
           >
             <Check className="w-3 h-3" />
-            {busy ? "채택 중…" : "이 버전 채택"}
+            {busy ? "적용 중…" : "본판에 적용"}
           </button>
         )}
         <button

@@ -38,7 +38,7 @@ import { PageVersionCarouselBar, type PageVariantOption } from "./PageVersionCar
 import { SlotFrame } from "./SlotFrame";
 import { Phase1StorylineWorkbench } from "./Phase1StorylineWorkbench";
 import { Phase2TemplateWorkbench } from "./Phase2TemplateWorkbench";
-import { ReferenceSplitViewport, ReferenceViewerPane } from "./ReferenceSplitViewport";
+import { ReferenceSplitViewport, ReferenceViewerPane, useReferencePaneVisible } from "./ReferenceSplitViewport";
 import { DocumentSplitPane } from "./DocumentSplitPane";
 import { SlotRangeAiBar } from "./SlotRangeAiBar";
 import { BlockPlacementLayer } from "./BlockPlacementLayer";
@@ -102,7 +102,7 @@ const DraftingCanvas: React.FC = () => {
   // 캔버스는 줌 상태만 구독한다 (투영 전체를 구독하면 아웃라인 요약이 바뀔 때마다 캔버스가 다시 그려진다).
   const zoomLevel = useOutlineSelector((p) => p.activeZoomLevel);
   const zoomedNode = useOutlineSelector((p) => p.allNodes.find((n) => n.nodeId === p.rootNodeId));
-  const openReferenceCount = useWorkspaceSessionStore((s) => s.openReferenceIds.length);
+  const referencePaneVisible = useReferencePaneVisible();
 
   // 표 구역 · 블록 · 페이지를 넘는 슬롯 범위 선택 (드래그 · 브라우저 선택)
   const mainRef = React.useRef<HTMLElement>(null);
@@ -240,7 +240,7 @@ const DraftingCanvas: React.FC = () => {
           className="flex-1 overflow-y-auto overflow-x-auto fig-scroll-hidden px-6 py-8 select-text min-w-0 bg-[#eef1f6] focus:outline-none"
         >
       <BlockPlacementLayer getMain={getMain} pages={pagesToRender} editable={mode === "Editing"} onPlace={onPlaceBlock} />
-      <div className={`w-fit min-w-[794px] ${openReferenceCount > 0 ? "ml-2.5 mr-auto" : "mx-auto"} flex flex-col items-center`}>
+      <div className={`w-fit min-w-[794px] ${referencePaneVisible ? "ml-2.5 mr-auto" : "mx-auto"} flex flex-col items-center`}>
         {isPageZoomed && (
           <div
             data-testid="page-zoom-focus-banner"

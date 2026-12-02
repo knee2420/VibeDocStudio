@@ -128,7 +128,7 @@ function menuItems(refs: ContextRef[], close: () => void): MenuItem[][] {
     close();
   };
   const attach: MenuItem[] = [
-    { key: "attach", label: "Composer 에 첨부", hint: "Ctrl+L", icon: Sparkles, run: go() },
+    { key: "attach", label: "AI 도우미에 첨부", hint: "Ctrl+L", icon: Sparkles, run: go() },
   ];
   if (writable) attach.push({ key: "target", label: "고칠 대상으로 첨부", icon: Target, run: go({ role: "target" }) });
   attach.push({ key: "reference", label: "참고자료로 첨부", icon: BookOpenCheck, run: go({ role: "reference" }) });

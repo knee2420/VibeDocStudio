@@ -42,7 +42,7 @@ export const SlotInspectorDrawer: React.FC = () => {
     onResize: setRightSidebarWidth,
   });
 
-  const { toggleSlotLock } = useSlotContentActions();
+  const { toggleSlotLock, toggleSlotMustReview } = useSlotContentActions();
   const { updateBlock, deleteBlock } = useMutateCanvasBlocks();
   const { isAiStreaming } = useStageAiChanges();
 
@@ -72,7 +72,7 @@ export const SlotInspectorDrawer: React.FC = () => {
     {!rightSidebarOpen && (
       <CollapsedPanelRail
         side="right"
-        label="AI Composer · 작업 도구"
+        label="AI 도우미 · 작업 도구"
         badgeCount={Object.keys(doc.backdata).length}
         tone="purple"
         onExpand={() => setRightSidebarOpen(true)}
@@ -105,9 +105,10 @@ export const SlotInspectorDrawer: React.FC = () => {
             aria-selected={viewMode === "composer"}
             onClick={() => setViewMode("composer")}
             className="fig-tab gap-1"
+            title="AI 도우미 · 자료와 레퍼런스로 초안을 써 주는 AI"
           >
             <Sparkles className="w-3 h-3" />
-            AI Composer
+            AI 도우미
           </button>
           {rmPlacement !== "between-split" && (
             <button
@@ -117,9 +118,10 @@ export const SlotInspectorDrawer: React.FC = () => {
               aria-selected={viewMode === "resource-manager"}
               onClick={() => setViewMode("resource-manager")}
               className="fig-tab gap-1"
+              title="자료 · 내 문서에 사실로 들어갈 원천 자료와 파일"
             >
               <FolderTree className="w-3 h-3" />
-              리소스
+              자료
             </button>
           )}
           <button
@@ -129,10 +131,11 @@ export const SlotInspectorDrawer: React.FC = () => {
             aria-selected={viewMode === "inspector"}
             onClick={() => setViewMode("inspector")}
             className="fig-tab gap-1"
+            title="속성 · 선택한 영역의 글꼴·여백·출처 정밀 조정"
           >
             <Sliders className="w-3 h-3" />
-            인스펙터
-            {selectedSlot && <span className="w-1.5 h-1.5 rounded-full bg-[var(--vds-accent)]" title="선택한 슬롯이 있습니다" />}
+            속성
+            {selectedSlot && <span className="w-1.5 h-1.5 rounded-full bg-[var(--vds-accent)]" title="선택한 영역이 있습니다" />}
           </button>
         </div>
 
@@ -172,7 +175,7 @@ export const SlotInspectorDrawer: React.FC = () => {
 
             {selectedSlot && (
               <>
-                <SlotMetadataCard slot={selectedSlot} onToggleLock={toggleSlotLock} onToggleComposer={toggleComposerForSlot} />
+                <SlotMetadataCard slot={selectedSlot} onToggleLock={toggleSlotLock} onToggleComposer={toggleComposerForSlot} onToggleMustReview={toggleSlotMustReview} />
 
                 <div className="fig-dsec" data-testid="slot-fill-section">
                   <div className="fig-dsec-head">
@@ -183,7 +186,7 @@ export const SlotInspectorDrawer: React.FC = () => {
                     </span>
                   </div>
                   <p className="fig-desc">
-                    이 칸의 근거(연결된 자료 · 이웃 칸 근거 · RM 고정 자료 · 열린 참조 문서, 부족하면 지식 덱 추천)만으로 쓰고,
+                    이 칸의 근거(연결된 자료 · 이웃 칸 근거 · 자료함 고정 자료 · 열린 참조 문서, 부족하면 지식 덱 추천)만으로 쓰고,
                     문장마다 출처를 답니다. 결과는 캔버스 자리에서 diff 로 검토합니다.
                   </p>
                   <div className="mt-2 grid grid-cols-2 gap-2">
@@ -221,9 +224,9 @@ export const SlotInspectorDrawer: React.FC = () => {
         ) : (
           <div className="fig-panel flex-1 flex flex-col items-center justify-center px-8 text-center">
             <Sliders className="w-5 h-5 text-black/30 mb-2" />
-            <p className="font-semibold">선택한 슬롯 · 블록이 없습니다</p>
+            <p className="font-semibold">선택한 칸 · 블록이 없습니다</p>
             <p className="fig-desc mt-1 max-w-[240px]">
-              캔버스에서 슬롯이나 블록을 클릭하면 텍스트 서식 · 내용 · 백데이터가 여기에 표시됩니다.
+              캔버스에서 칸이나 블록을 클릭하면 글자 서식 · 내용 · 근거 자료가 여기에 표시됩니다.
             </p>
           </div>
         ))}

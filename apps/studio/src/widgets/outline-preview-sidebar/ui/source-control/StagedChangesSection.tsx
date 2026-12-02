@@ -9,7 +9,7 @@ import { useActiveDiffStore } from "@/features/document-diff";
 import { ProposalCandidateBar, useStageAiChanges } from "@/features/stage-ai-changes";
 import { htmlToPlain } from "@/shared/lib";
 
-/** AI 제안 — 문서에 아직 넣지 않은 변경안 (승인 · 반려). 스테이징된 것이 있을 때만 보인다. */
+/** AI 제안 — 문서에 아직 넣지 않은 변경안 (반영 · 거절). 스테이징된 것이 있을 때만 보인다. */
 export const StagedChangesSection: React.FC<{ docId: string | null }> = ({ docId }) => {
   const { stagingQueue, acceptAllStagedChanges, rejectAllStagedChanges, acceptStagedChange, rejectStagedChange } = useStageAiChanges();
   const openDiff = useActiveDiffStore((s) => s.openDiff);
@@ -55,9 +55,9 @@ export const StagedChangesSection: React.FC<{ docId: string | null }> = ({ docId
                 data-testid="reject-all-staged-btn"
                 onClick={rejectAllStagedChanges}
                 className="h-6 px-1.5 rounded-[5px] text-[11px] text-black/55 hover:bg-[#ffebe9] hover:text-[#a40e26] inline-flex items-center gap-0.5"
-                title="모든 제안 버리기"
+                title="모든 제안 거절 — 되돌리기(Ctrl+Z)로 다시 살릴 수 있어요"
               >
-                <Trash2 className="w-3 h-3" /> 모두 버리기
+                <Trash2 className="w-3 h-3" /> 모두 거절
               </button>
             </span>
           </div>
@@ -89,7 +89,7 @@ export const StagedChangesSection: React.FC<{ docId: string | null }> = ({ docId
                       onClick={() => rejectStagedChange(diff.diffId)}
                       className="h-6 px-2 rounded-[5px] bg-white border border-black/10 text-[11px] text-black/65 hover:text-[#a40e26]"
                     >
-                      버리기
+                      거절
                     </button>
                   </div>
                 </div>

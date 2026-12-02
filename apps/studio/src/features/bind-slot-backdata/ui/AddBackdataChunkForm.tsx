@@ -31,7 +31,7 @@ export const AddBackdataChunkForm: React.FC<AddBackdataChunkFormProps> = ({ targ
         rows={3}
         value={form.excerpt}
         onChange={(e) => form.setExcerpt(e.target.value)}
-        placeholder="이 슬롯의 근거가 되는 원문 발췌 내용을 붙여넣으세요..."
+        placeholder="이 칸의 근거가 되는 원문 발췌 내용을 붙여넣으세요..."
         className="fig-textarea select-text"
       />
       {form.error && (
@@ -44,7 +44,7 @@ export const AddBackdataChunkForm: React.FC<AddBackdataChunkFormProps> = ({ targ
           취소
         </button>
         <button type="submit" disabled={!form.canSubmit} className="fig-btn fig-btn-primary">
-          {form.isSubmitting ? "등록 중…" : targetSlotId ? "등록 및 현재 슬롯에 바인딩" : "보관함에 등록"}
+          {form.isSubmitting ? "등록 중…" : targetSlotId ? "등록 및 현재 칸에 바인딩" : "보관함에 등록"}
         </button>
       </div>
     </form>

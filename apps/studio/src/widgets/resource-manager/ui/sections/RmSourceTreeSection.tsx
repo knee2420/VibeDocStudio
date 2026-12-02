@@ -374,7 +374,7 @@ export const RmSourceTreeSection: React.FC = () => {
   // 일괄 연결 해제 실행
   const handleBatchDecouple = async () => {
     if (checkedLeafItems.length === 0) return;
-    const confirmMsg = `선택된 ${checkedLeafItems.length}개 리소스 연결을 해제(Decouple)하시겠습니까?
+    const confirmMsg = `선택된 ${checkedLeafItems.length}개 자료 연결을 해제하시겠습니까?
 (로컬 원본 파일은 삭제되지 않고 안전하게 보존됩니다)`;
     if (window.confirm(confirmMsg)) {
       const ids = checkedLeafItems.map((it) => it.id);
@@ -423,7 +423,7 @@ export const RmSourceTreeSection: React.FC = () => {
           )}
           <Folder className="w-3.5 h-3.5 text-[#71717a]" />
           <span className="text-[12px] font-semibold text-[#18181b] tracking-tight">
-            Raw Resource Explorer (원본 탐색기)
+            원본 자료
           </span>
         </div>
 
@@ -482,7 +482,7 @@ export const RmSourceTreeSection: React.FC = () => {
                   title="선택한 파일마다 지식 덱을 하나씩 만들어 색인 대기열에 올립니다 (서버가 차례로 처리)"
                 >
                   <Sparkles className="w-3 h-3 text-white/80" />
-                  <span>지식 덱 승격</span>
+                  <span>지식 덱으로 정리</span>
                 </button>
 
                 {/* 🔗 일괄 연결 해제 버튼 */}
@@ -572,7 +572,7 @@ export const RmSourceTreeSection: React.FC = () => {
           <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
             {items.length === 0 ? (
               <div className="py-8 text-center text-slate-400 text-xs leading-relaxed">
-                <p className="font-semibold">등록된 리소스가 없습니다.</p>
+                <p className="font-semibold">등록된 자료가 없습니다.</p>
                 <p className="text-[11px] mt-1 text-slate-400">
                   상단의 [폴더 덤핑] 버튼을 눌러
                   <br />

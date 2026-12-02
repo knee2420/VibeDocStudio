@@ -114,7 +114,7 @@ export const SlotChangeReview: React.FC<SlotChangeReviewProps> = ({ slot, docId,
             className="h-5 px-2 rounded-full bg-[var(--vds-accent)] hover:bg-[var(--vds-accent-hover)] text-white text-[10.5px] font-medium inline-flex items-center gap-0.5 cursor-pointer transition"
           >
             <Check className="w-2.5 h-2.5 stroke-[2.5]" />
-            승인
+            반영
           </button>
         </div>
       </div>

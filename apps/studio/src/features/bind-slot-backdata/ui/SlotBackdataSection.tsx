@@ -30,7 +30,7 @@ export const SlotBackdataSection: React.FC<SlotBackdataSectionProps> = ({ doc, s
       <div className="fig-dsec" data-testid="slot-backdata-section">
         <div className="fig-dsec-head">
           <span>
-            연결된 백데이터 <span className="fig-section-meta">{linked.length}</span>
+            연결된 근거 자료 <span className="fig-section-meta">{linked.length}</span>
           </span>
           <div className="fig-dsec-actions">
             <button
@@ -38,7 +38,7 @@ export const SlotBackdataSection: React.FC<SlotBackdataSectionProps> = ({ doc, s
               data-testid="add-backdata-btn"
               aria-pressed={formOpen}
               onClick={() => setFormOpen(!formOpen)}
-              title="새 백데이터 추가"
+              title="새 근거 자료 추가"
               className="fig-icon-btn"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -55,17 +55,17 @@ export const SlotBackdataSection: React.FC<SlotBackdataSectionProps> = ({ doc, s
             ))}
           </div>
         ) : (
-          <div className="fig-empty">연결된 백데이터가 없습니다. 아래 보관함에서 클릭해 연결하세요.</div>
+          <div className="fig-empty">연결된 근거 자료가 없습니다. 아래 보관함에서 클릭해 연결하세요.</div>
         )}
       </div>
 
       <div className="fig-dsec" data-testid="doc-backdata-pool">
         <div className="fig-dsec-head">
           <span>
-            문서 백데이터 보관함 <span className="fig-section-meta">{pool.length}</span>
+            문서 근거 자료 보관함 <span className="fig-section-meta">{pool.length}</span>
           </span>
         </div>
-        <p className="fig-desc mb-1.5">클릭하면 현재 슬롯에 연결 · 해제됩니다.</p>
+        <p className="fig-desc mb-1.5">클릭하면 현재 칸에 연결 · 해제됩니다.</p>
         {pool.length > 0 ? (
           <div className="-mx-2">
             {pool.map((chunk) => {
@@ -76,7 +76,7 @@ export const SlotBackdataSection: React.FC<SlotBackdataSectionProps> = ({ doc, s
                   type="button"
                   aria-pressed={isBound}
                   onClick={() => toggleBackdataRef(slot.slotId, chunk.chunkId)}
-                  title={isBound ? "연결 해제" : "현재 슬롯에 연결"}
+                  title={isBound ? "연결 해제" : "현재 칸에 연결"}
                   className="fig-list-row"
                 >
                   <span
@@ -95,7 +95,7 @@ export const SlotBackdataSection: React.FC<SlotBackdataSectionProps> = ({ doc, s
             })}
           </div>
         ) : (
-          <div className="fig-empty">이 문서에 등록된 백데이터가 없습니다. 위 + 로 원천 자료를 등록하세요.</div>
+          <div className="fig-empty">이 문서에 등록된 근거 자료가 없습니다. 위 + 로 원천 자료를 등록하세요.</div>
         )}
       </div>
     </>

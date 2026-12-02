@@ -716,10 +716,10 @@ const ReferenceCard: React.FC<{
                   onClick={() => {
                     if (!regionRef) return;
                     attachToComposer([regionRef]);
-                    showFeedback("✦ AI Composer 에 첨부했습니다");
+                    showFeedback("✦ AI 도우미에 첨부했습니다");
                   }}
                   className="h-6 px-2 rounded-md bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200/80 font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                  title="이 영역을 AI Composer 컨텍스트에 첨부 (Ctrl+L)"
+                  title="이 영역을 AI 도우미 대화에 첨부 (Ctrl+L)"
                 >
                   <Sparkles className="w-3 h-3 text-violet-600" />
                   AI 첨부
@@ -824,7 +824,7 @@ const ReferenceCard: React.FC<{
                   } else if (selectedText) {
                     attachToComposer([referenceTextRef(refId, selectedText.text)]);
                   }
-                  showFeedback("✦ AI Composer 에 첨부했습니다");
+                  showFeedback("✦ AI 도우미에 첨부했습니다");
                 }}
                 className="h-7 px-2.5 rounded-[6px] border border-[#e6e6e6] hover:bg-[#f5f5f5] text-black/80 text-[12px] inline-flex items-center gap-1 cursor-default disabled:opacity-50"
               >
@@ -1105,25 +1105,44 @@ const ReferenceViewerBody: React.FC<{ headerExtra?: React.ReactNode; onClose?: (
 };
 
 /**
+ * 캔버스 왼쪽 레퍼런스 창 두 가지(분할 작업창 · 뷰어 창)의 표시 조건. 창을 그리는 쪽과 캔버스 정렬이
+ * 같은 판단을 쓰도록 한 곳에 둔다 — `openReferenceIds` 는 "열어 둔 목록"일 뿐 창이 보이는지와는 무관하다.
+ */
+const useReferencePaneState = () => {
+  const refPlacement = useWorkspaceLayoutStore((s) => s.refPlacement);
+  const referenceTabOpen = useWorkspaceLayoutStore((s) => s.leftSidebarOpen && s.activeActivityTab === "reference");
+  const viewerOpen = useWorkspaceLayoutStore((s) => s.refViewerOpen);
+  const splitCollapsed = useWorkspaceLayoutStore((s) => s.refSplitCollapsed);
+  const hasRefs = useReferenceStore((s) => s.bound.length > 0);
+  return {
+    // 좌측 Reference 탭이 열려 있을 때는 중복(3칸) 방지 — split 모드이고 다른 탭/접힌 사이드바일 때만
+    splitShown: refPlacement === "split" && !referenceTabOpen,
+    splitCollapsed,
+    viewerShown: refPlacement !== "split" && referenceTabOpen && viewerOpen && hasRefs,
+  };
+};
+
+/** 캔버스 바로 왼쪽에 펼쳐진(접힌 레일 제외) 레퍼런스 창이 있는지 — 있으면 캔버스를 그쪽에 붙여 나란히 본다. */
+export const useReferencePaneVisible = (): boolean => {
+  const { splitShown, splitCollapsed, viewerShown } = useReferencePaneState();
+  return (splitShown && !splitCollapsed) || viewerShown;
+};
+
+/**
  * 좌측 탭에서 레퍼런스를 고르면 뷰어는 사이드바 바로 오른쪽 창에 열린다
  * (사이드바 안은 목록이 높이를 다 쓰고, 원본은 넓게 본다). 너비는 분할 작업창과 같은 값을 쓴다.
  */
 export const ReferenceViewerPane: React.FC = () => {
-  const refPlacement = useWorkspaceLayoutStore((s) => s.refPlacement);
-  const leftSidebarOpen = useWorkspaceLayoutStore((s) => s.leftSidebarOpen);
-  const activeTab = useWorkspaceLayoutStore((s) => s.activeActivityTab);
-  const viewerOpen = useWorkspaceLayoutStore((s) => s.refViewerOpen);
+  const { viewerShown } = useReferencePaneState();
   const setViewerOpen = useWorkspaceLayoutStore((s) => s.setRefViewerOpen);
   const setRefPlacement = useWorkspaceLayoutStore((s) => s.setRefPlacement);
   const setLeftSidebarOpen = useWorkspaceLayoutStore((s) => s.setLeftSidebarOpen);
   const width = useWorkspaceLayoutStore((s) => s.referenceSplitWidth);
   const setWidth = useWorkspaceLayoutStore((s) => s.setReferenceSplitWidth);
   const resetWidth = useWorkspaceLayoutStore((s) => s.resetReferenceSplitWidth);
-  const hasRefs = useReferenceStore((s) => s.bound.length > 0);
   const { onResizeStart } = useDragResize({ axis: "x", size: width, onResize: setWidth });
 
-  const show = refPlacement !== "split" && leftSidebarOpen && activeTab === "reference" && viewerOpen && hasRefs;
-  if (!show) return null;
+  if (!viewerShown) return null;
   return (
     <aside
       data-testid="reference-viewer-pane"
@@ -1315,6 +1334,17 @@ export const ReferenceManagerWidget: React.FC<{ isSplit?: boolean }> = ({ isSpli
               <span>미리보기</span>
             </button>
           )}
+          {!isSplit && (
+            <button
+              type="button"
+              data-testid="collapse-left-sidebar-btn"
+              onClick={() => useWorkspaceLayoutStore.getState().setLeftSidebarOpen(false)}
+              className="fig-icon-btn"
+              title="좌측 패널 접기"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+          )}
           {isSplit && (
             <button
               type="button"
@@ -1355,7 +1385,7 @@ export const ReferenceManagerWidget: React.FC<{ isSplit?: boolean }> = ({ isSpli
         <div className="px-2.5 py-1 bg-sky-50 border-b border-sky-200 flex items-center justify-between text-xs font-semibold text-sky-950 shrink-0">
           <span className="text-[11px] font-mono text-sky-900">핀 {checkedPinIds.length}개 선택 (AI 는 이 핀만 본다)</span>
           <div className="flex items-center gap-1">
-            <button type="button" onClick={attachChecked} className="p-1 bg-sky-600 hover:bg-sky-500 text-white rounded-xs cursor-pointer" title="선택한 핀을 AI Composer 에 첨부">
+            <button type="button" onClick={attachChecked} className="p-1 bg-sky-600 hover:bg-sky-500 text-white rounded-xs cursor-pointer" title="선택한 핀을 AI 도우미에 첨부">
               <Sparkles className="w-3.5 h-3.5" />
             </button>
             <button type="button" onClick={() => store().clearChecked()} className="p-1 hover:bg-sky-100 text-sky-700 rounded-xs cursor-pointer" title="선택 해제">
@@ -1396,23 +1426,18 @@ export const ReferenceManagerWidget: React.FC<{ isSplit?: boolean }> = ({ isSpli
 };
 
 export const ReferenceSplitViewport: React.FC = () => {
-  const refPlacement = useWorkspaceLayoutStore((s) => s.refPlacement);
-  const leftSidebarOpen = useWorkspaceLayoutStore((s) => s.leftSidebarOpen);
-  const activeTab = useWorkspaceLayoutStore((s) => s.activeActivityTab);
+  const { splitShown, splitCollapsed } = useReferencePaneState();
   const splitWidth = useWorkspaceLayoutStore((s) => s.referenceSplitWidth);
   const setSplitWidth = useWorkspaceLayoutStore((s) => s.setReferenceSplitWidth);
   const resetSplitWidth = useWorkspaceLayoutStore((s) => s.resetReferenceSplitWidth);
-  const refSplitCollapsed = useWorkspaceLayoutStore((s) => s.refSplitCollapsed);
   const setRefSplitCollapsed = useWorkspaceLayoutStore((s) => s.setRefSplitCollapsed);
   const boundCount = useReferenceStore((s) => s.bound.length);
 
   const { onResizeStart } = useDragResize({ axis: "x", size: splitWidth, onResize: setSplitWidth });
 
-  // 좌측 Reference 탭이 열려 있을 때는 중복(3칸) 방지 — 오직 split 모드이고 다른 탭/접힌 상태일 때만 표시
-  const isOpen = refPlacement === "split" && !(leftSidebarOpen && activeTab === "reference");
-  if (!isOpen) return null;
+  if (!splitShown) return null;
 
-  if (refSplitCollapsed) {
+  if (splitCollapsed) {
     return (
       <CollapsedPanelRail
         side="left"

@@ -85,10 +85,10 @@ export const RmBridgeToolbar: React.FC = () => {
           onClick={handleAttachAllToComposer}
           disabled={totalActive === 0}
           className="px-2.5 py-1 bg-violet-600 hover:bg-violet-700 text-white rounded text-[11px] font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs transition disabled:opacity-40"
-          title="우측 AI Composer의 컨텍스트로 일괄 주입"
+          title="우측 AI 도우미의 컨텍스트로 일괄 주입"
         >
           <Sparkles className="w-3 h-3" />
-          <span>AI Composer 첨부</span>
+          <span>AI 도우미 첨부</span>
         </button>
       </div>
     </div>

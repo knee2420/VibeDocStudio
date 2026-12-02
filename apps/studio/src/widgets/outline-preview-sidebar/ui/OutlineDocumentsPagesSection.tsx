@@ -7,6 +7,7 @@ import { useStudioDocumentStore } from "@/entities/vdoc-document";
 import { useWorkspaceLayoutStore } from "@/entities/workspace-layout";
 import { useWorkspaceSessionStore } from "@/entities/workspace-session";
 import { isPageTargetNode } from "@/features/edit-outline";
+import { useBlankSlots } from "@/features/fill-progress";
 import { playgroundActions, usePlaygroundDocIds, usePlaygroundVariants, variantKey } from "@/features/playground";
 import { errorMessage } from "@/shared/lib";
 
@@ -41,6 +42,8 @@ export const DocumentsPagesSection: React.FC<
   const setNodesCollapsed = useWorkspaceSessionStore((s) => s.setNodesCollapsed);
   const selectedNodeId = useWorkspaceSessionStore((s) => s.selectedOutlinerNodeId);
   const activePageId = useStudioDocumentStore((s) => s.activePageId);
+  // N2: 활성 문서의 쪽마다 빈 칸 수 (진행 표시)
+  const { byPage: blankByPage, fillable } = useBlankSlots();
 
   // 접힘 전의 전체 문서·페이지 목록
   const baseNodes = useMemo(
@@ -187,6 +190,11 @@ export const DocumentsPagesSection: React.FC<
                 diffState={diffStatusMap[node.nodeId]}
                 variantCount={rowVariants?.length ?? 0}
                 onCreateVariant={showingPlayground ? undefined : createVariant}
+                blankCount={
+                  fillable > 0 && isPage && node.targetPageId && (node.targetDocId || activeDocId) === activeDocId
+                    ? (blankByPage.get(node.targetPageId) ?? 0)
+                    : undefined
+                }
               />
               {rowVariants && !docCollapsed && (
                 <VariantRows

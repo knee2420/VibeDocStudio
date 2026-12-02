@@ -217,9 +217,11 @@ export const useWorkspaceLayoutStore = create<WorkspaceLayoutState>((set, get) =
   },
   openReferenceSplit: () => {
     const { leftPanelTab, activeActivityTab } = get();
+    saveRefViewerOpenToSession(true);
     set({
       refPlacement: "split",
       refSplitCollapsed: false,
+      refViewerOpen: true,
       leftPanelTab: leftPanelTab === "reference-manager" ? "outliner" : leftPanelTab,
       activeActivityTab: activeActivityTab === "reference" ? "explorer" : activeActivityTab,
     });

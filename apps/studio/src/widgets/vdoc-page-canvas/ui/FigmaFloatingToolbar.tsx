@@ -309,7 +309,7 @@ export const FigmaFloatingToolbar: React.FC = () => {
                 setActiveTool(activeTool === "section" ? "select" : "section");
                 setOpenMenu(null);
               }}
-              title="섹션 — 캔버스에서 범위를 끌어 섹션 에셋으로 저장"
+              title="섹션 — 캔버스에서 범위를 끌어 섹션 템플릿으로 저장"
               className={toolButton(activeTool === "section")}
             >
               <SquareDashed className="w-4 h-4" />
@@ -325,7 +325,7 @@ export const FigmaFloatingToolbar: React.FC = () => {
                 disabled={!canPlace}
                 aria-pressed={paletteActive}
                 onClick={() => setOpenMenu((m) => (m === "blocks" ? null : "blocks"))}
-                title="리소스 — 모든 기본 블록 (골라서 캔버스에 클릭 · 끌어 놓기)"
+                title="블록 — 모든 기본 블록 (골라서 캔버스에 클릭 · 끌어 놓기)"
                 className={`${toolButton(paletteActive)} disabled:opacity-35`}
               >
                 <Shapes className="w-4 h-4" />
@@ -432,7 +432,7 @@ export const FigmaFloatingToolbar: React.FC = () => {
                 openRightPanel("inspector");
                 setOpenMenu(null);
               }}
-              title="인스펙터 열기 (슬롯 상세 · 백데이터)"
+              title="속성 패널 열기 (칸 상세 · 근거 자료)"
               className={toolButton(false)}
             >
               <Sliders className="w-4 h-4" />
@@ -444,7 +444,7 @@ export const FigmaFloatingToolbar: React.FC = () => {
                 openRightPanel("composer");
                 setOpenMenu(null);
               }}
-              title="AI Composer 열기"
+              title="AI 도우미 열기"
               className={toolButton(false)}
             >
               <Sparkles className="w-4 h-4" />

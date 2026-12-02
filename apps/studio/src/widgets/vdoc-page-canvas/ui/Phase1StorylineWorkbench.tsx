@@ -61,10 +61,10 @@ export const Phase1StorylineWorkbench: React.FC = () => {
           <div>
             <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 text-[var(--vds-accent)] border border-emerald-200 text-xs font-bold">
               <GitBranch className="w-3.5 h-3.5" />
-              Phase 1 · 스토리라인 기획 & 레퍼런스 목차 대조
+              1단계 기획 · 레퍼런스 목차를 보며 내 목차 짜기
             </div>
             <h2 className="text-lg font-bold text-slate-900 mt-1.5">
-              레퍼런스의 목차 구성을 좌측에 띄워두고 내 프로젝트의 전체 목차 트리를 설계합니다
+              왼쪽에 레퍼런스 목차를 띄워 두고, 내 문서 전체 목차를 짭니다
             </h2>
           </div>
 
@@ -74,7 +74,7 @@ export const Phase1StorylineWorkbench: React.FC = () => {
             onClick={() => switchPhase("templating")}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--vds-accent)] hover:bg-[var(--vds-accent-hover)] text-white text-xs font-bold shadow-sm cursor-pointer transition"
           >
-            Phase 2: 템플릿·서식 조율로 이동
+            2단계 서식으로 이동
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>
@@ -109,7 +109,7 @@ export const Phase1StorylineWorkbench: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shadow-2xs disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-              ✨ AI 스토리라인 자동 스캐폴딩 (Staged)
+              ✨ AI 도우미에게 목차 초안 받기 (제안으로)
             </button>
           )}
         </div>
@@ -149,7 +149,7 @@ export const Phase1StorylineWorkbench: React.FC = () => {
               <div className="p-2.5 rounded-lg bg-violet-50/70 border border-violet-200 text-xs text-violet-950">
                 <div className="font-bold">{currentRef.item.title}</div>
                 <div className="text-[11px] text-violet-700 mt-0.5">
-                  🔒 레퍼런스의 목차 구성(어떻게 짰나)만 가져옵니다 · 가져온 노드에는 레퍼런스 출처가 남습니다.
+                  🔒 레퍼런스의 목차 구성(어떻게 짰나)만 가져와요 · 가져온 항목에는 레퍼런스 출처가 남아요.
                 </div>
               </div>
 
@@ -187,7 +187,7 @@ export const Phase1StorylineWorkbench: React.FC = () => {
               )}
             </div>
           ) : (
-            <div className="p-3 text-[11px] text-slate-400">연결된 레퍼런스가 없습니다. Reference Manager 에서 추가하세요.</div>
+            <div className="p-3 text-[11px] text-slate-400">연결된 레퍼런스가 없습니다. 왼쪽 [레퍼런스] 탭에서 추가하세요.</div>
           )}
         </div>
 
@@ -199,7 +199,7 @@ export const Phase1StorylineWorkbench: React.FC = () => {
                 ✍️ 내 프로젝트 스토리라인 목차 ({activeProject.storylineNodes.length}개 노드)
               </h3>
               <p className="text-[11px] text-slate-500">
-                제목을 직접 수정하거나 레퍼런스 목차를 가져와 구성을 완성하세요
+                제목을 직접 고치거나 레퍼런스 목차를 가져와 완성하세요
               </p>
             </div>
             <button
