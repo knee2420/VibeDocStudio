@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 
-from .contracts import Anchor, ScopeProfile, Segment, SourceDoc
+from .contracts import Anchor, DocBlock, ScopeProfile, Segment, SourceDoc, union_bboxes
+from .hierarchy import ancestor_path, node_for_line
 
 _HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _FENCE = re.compile(r"^\s*(```|~~~)")
@@ -160,6 +162,63 @@ def _split_long_lines(text: str, max_chars: int) -> list[str]:
     return out
 
 
+def _synthetic_blocks(lines: list[str], doc: SourceDoc) -> list[_Block]:
+    """Stage 3 synthetic 가상 계층이 주입된 무계층 문서의 분할 경계를 사용한다."""
+    syn = [n for n in doc.hierarchy if n.level == 1 and n.origin == "synthetic"]
+    if not syn:
+        return []
+    out: list[_Block] = []
+    for n in syn:
+        s = max(0, n.line_start - 1)
+        e = min(len(lines), n.line_end)
+        if e > s:
+            out.append(_Block(1, [n.title], s, e))
+    return out
+
+
+def _attach_spatial_anchor(doc: SourceDoc, s_line: int, e_line: int) -> tuple[Anchor, str, list[DocBlock]]:
+    page = doc.page_of(s_line)
+    node = node_for_line(doc.hierarchy, s_line) if doc.hierarchy else None
+    node_id = node.node_id if node else ""
+    seg_blocks = [b for b in doc.blocks if b.line_start <= e_line and b.line_end >= s_line]
+
+    boxes_by_page: dict[int, list[list[int]]] = defaultdict(list)
+    printed_page: int | None = None
+    for b in seg_blocks:
+        if b.page is not None and b.bbox is not None:
+            boxes_by_page[b.page].append(b.bbox)
+        if printed_page is None and b.printed_page is not None:
+            printed_page = b.printed_page
+
+    regions: list[dict] = []
+    for pno in sorted(boxes_by_page):
+        u = union_bboxes(boxes_by_page[pno])
+        if u is not None:
+            regions.append({"page": pno, "bbox": u})
+
+    primary_box: tuple[int, int, int, int] | None = None
+    if page is not None and page in boxes_by_page:
+        u = union_bboxes(boxes_by_page[page])
+        if u is not None:
+            primary_box = (u[0], u[1], u[2], u[3])
+    elif regions:
+        u = regions[0]["bbox"]
+        primary_box = (u[0], u[1], u[2], u[3])
+
+    anchor = Anchor(
+        source=doc.rel_path,
+        line_start=s_line,
+        line_end=e_line,
+        page=page,
+        bbox=primary_box,
+        regions=tuple(regions),
+        printed_page=printed_page if printed_page is not None else (
+            page - doc.page_offset if (page is not None and doc.page_offset is not None and page > doc.page_offset) else None
+        ),
+    )
+    return anchor, node_id, seg_blocks
+
+
 def segment_document(doc: SourceDoc, profile: ScopeProfile) -> tuple[list[Segment], list[str]]:
     """원문 → 조각 목록. 두 번째 값은 앵커가 가리키는 (정규화된) 줄 목록이다."""
     lines = doc.text.split("\n")
@@ -167,6 +226,10 @@ def segment_document(doc: SourceDoc, profile: ScopeProfile) -> tuple[list[Segmen
         lines = _split_long_lines(doc.text, profile.max_segment_chars // 2)
     doc_title = doc.title if doc.kind in ("code", "data", "text") else ""
     blocks = _blocks(lines, doc_title)
+    if len(blocks) <= 1 and doc.hierarchy:
+        syn = _synthetic_blocks(lines, doc)
+        if syn:
+            blocks = syn
     if not blocks:
         return [], lines
     blocks = _merge_small(lines, blocks, profile.min_segment_chars, profile.max_segment_chars)
@@ -185,16 +248,19 @@ def segment_document(doc: SourceDoc, profile: ScopeProfile) -> tuple[list[Segmen
         while e > s and not lines[e - 1].strip():
             e -= 1
         text = "\n".join(lines[s:e])
-        path = block.path or [doc.title or doc.rel_path]
+        anchor, node_id, seg_blocks = _attach_spatial_anchor(doc, s + 1, e)
+        path = block.path or (ancestor_path(doc.hierarchy, node_id) if node_id else []) or [doc.title or doc.rel_path]
         segments.append(
             Segment(
                 segment_id=f"S-{doc.doc_no:03d}-{seq:03d}",
                 doc_no=doc.doc_no,
                 seq=seq,
                 heading_path=path,
-                anchor=Anchor(doc.rel_path, s + 1, e, page=doc.page_of(s + 1)),
+                anchor=anchor,
                 text=text,
                 sha=hashlib.sha1(text.encode("utf-8")).hexdigest(),
+                node_id=node_id,
+                blocks=seg_blocks,
             )
         )
     return segments, lines

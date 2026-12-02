@@ -22,13 +22,23 @@ from .schemas import (
     ReindexRequest,
     SelectSectionsRequest,
     ToggleDeckChoiceRequest,
+    VaultDeckEnabledRequest,
+    VaultPromoteRequest,
+    VaultReindexRequest,
 )
-from .use_cases import DeckNotFoundError, IndexJobRunner, KnowledgeDeckService
+from .use_cases import (
+    DeckNotFoundError,
+    IndexJobRunner,
+    KnowledgeDeckService,
+    VaultDeckService,
+    VaultNotFoundError,
+)
 
 router = APIRouter()
 
 ServiceDep = Annotated[KnowledgeDeckService, Depends(Provide["knowledge_decks"])]
 JobsDep = Annotated[IndexJobRunner, Depends(Provide["knowledge_jobs"])]
+VaultDecksDep = Annotated[VaultDeckService, Depends(Provide["knowledge_vault_decks"])]
 
 def _not_found(exc: Exception) -> NotFoundError:
     return NotFoundError(f"지식 덱을 찾을 수 없습니다: {exc}")
@@ -81,6 +91,70 @@ def job_events(job_id: str, jobs: JobsDep, after: int = 0) -> StreamingResponse:
                 idle = 0
 
     return StreamingResponse(pump(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+# --- 볼트 덱 (playground v2 — 덱 폴더 `<dir>/<이름>.kdeck/` 가 볼트 안에 있다) -------------------------
+
+
+def _vault_errors(exc: Exception) -> Exception:
+    if isinstance(exc, VaultNotFoundError):
+        return NotFoundError(f"볼트를 찾을 수 없습니다: {exc}")
+    if isinstance(exc, DeckNotFoundError):
+        return _not_found(exc)
+    if isinstance(exc, RuntimeError):
+        return ConflictError(str(exc))
+    return ValidationError(str(exc))
+
+
+@router.get("/vault/{vault_id}/decks")
+@inject
+def list_vault_decks(vault_id: str, decks: VaultDecksDep) -> dict[str, Any]:
+    """볼트를 스캔해 덱 폴더 목록을 돌려준다 (폴더 이동 · 삭제 · 원본 변경을 함께 반영)."""
+    try:
+        return {"decks": decks.scan(vault_id)}
+    except (VaultNotFoundError, ValueError) as exc:
+        raise _vault_errors(exc) from exc
+
+
+@router.post("/vault/{vault_id}/promote")
+@inject
+def promote_vault_source(vault_id: str, req: VaultPromoteRequest, decks: VaultDecksDep) -> dict[str, Any]:
+    try:
+        deck, job = decks.promote(vault_id, req.source_paths, title=req.title, depth=req.depth, tags=req.tags,
+                                  language=req.language)
+    except (VaultNotFoundError, DeckNotFoundError, RuntimeError, ValueError) as exc:
+        raise _vault_errors(exc) from exc
+    return {"deck": decks.describe(deck), "job": job.to_dict()}
+
+
+@router.post("/vault/{vault_id}/decks/{deck_id}/enabled")
+@inject
+def set_vault_deck_enabled(vault_id: str, deck_id: str, req: VaultDeckEnabledRequest, decks: VaultDecksDep) -> dict[str, Any]:
+    try:
+        return decks.describe(decks.set_enabled(vault_id, deck_id, req.enabled))
+    except (VaultNotFoundError, DeckNotFoundError) as exc:
+        raise _vault_errors(exc) from exc
+
+
+@router.post("/vault/{vault_id}/decks/{deck_id}/reindex")
+@inject
+def reindex_vault_deck(vault_id: str, deck_id: str, req: VaultReindexRequest, decks: VaultDecksDep) -> dict[str, Any]:
+    try:
+        deck, job = decks.reindex(vault_id, deck_id, depth=req.depth)
+    except (VaultNotFoundError, DeckNotFoundError, RuntimeError, ValueError) as exc:
+        raise _vault_errors(exc) from exc
+    return {"deck": decks.describe(deck), "job": job.to_dict()}
+
+
+@router.delete("/vault/{vault_id}/decks/{deck_id}")
+@inject
+def delete_vault_deck(vault_id: str, deck_id: str, decks: VaultDecksDep) -> dict[str, Any]:
+    """덱 폴더(카드 · 색인)만 지운다. 원본 자료는 그대로 둔다."""
+    try:
+        decks.delete(vault_id, deck_id)
+    except (VaultNotFoundError, DeckNotFoundError) as exc:
+        raise _vault_errors(exc) from exc
+    return {"success": True, "deckId": deck_id}
 
 
 # --- 덱 본체 조회 -----------------------------------------------------------------------

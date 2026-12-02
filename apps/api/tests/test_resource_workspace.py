@@ -705,3 +705,90 @@ def test_assistant_emits_ready_workbench_proposals_even_without_references(tmp_p
     # 두 번째 턴에서는 이미 보낸 proposalId 를 중복 전송하지 않는다
     second = list(service.send_message("s1", text="고마워", contexts=[ctx], tools=[]))
     assert not any(e.get("type") == "workbench_proposals" for e in second)
+
+
+def test_ws_read_pdf_with_boxes_and_query_bbox(tmp_path: Path) -> None:
+    import pymupdf
+
+    pdf_dir = tmp_path / "pdf_vault"
+    pdf_dir.mkdir()
+    pdf_path = pdf_dir / "sample_rfp.pdf"
+    doc = pymupdf.open()
+    p1 = doc.new_page(width=595, height=842)
+    p1.insert_text((72, 120), "1. System Architecture Overview", fontsize=14)
+    p1.insert_text((72, 200), "Weekly progress report is required every Friday.", fontsize=11)
+    p2 = doc.new_page(width=595, height=842)
+    p2.insert_text((72, 150), "Security requirement: AES-256 encryption per tenant.", fontsize=11)
+    doc.save(str(pdf_path))
+    doc.close()
+
+    ix = WorkspaceIndex.build([MountItem(str(pdf_dir), "rm_pdf", "pdf_vault", kind="dir")])
+    tools = WorkspaceTools(ix)
+
+    boxed = tools.call("ws_read_pdf", {"path": "sample_rfp.pdf", "page": 1, "with_boxes": True})
+    assert "=== p.1 / 2" in boxed
+    assert "[blk #1 @bbox(" in boxed
+    assert "System Architecture Overview" in boxed
+
+    queried = tools.call("ws_read_pdf", {"path": "sample_rfp.pdf", "query": "AES-256"})
+    assert "p.2 @bbox(" in queried
+    assert "#p2@bbox(" in queried
+    assert "AES-256" in queried
+
+
+def test_ws_read_pdf_flags_page_by_page_walking(tmp_path: Path) -> None:
+    """쪽을 하나씩 차례로 넘기며 읽으면 '찾아서 읽기'를 알린다 (실험: 마크 p.44 질문에 p.44→99 를 넘겨 읽던 루프)."""
+    import pymupdf
+
+    pdf_dir = tmp_path / "pdf_vault"
+    pdf_dir.mkdir()
+    doc = pymupdf.open()
+    for i in range(12):
+        doc.new_page().insert_text((72, 100), f"page {i + 1} body", fontsize=11)
+    doc.save(str(pdf_dir / "long.pdf"))
+    doc.close()
+    ix = WorkspaceIndex.build([MountItem(str(pdf_dir), "rm_pdf", "pdf_vault", kind="dir")])
+    trail: dict = {}
+
+    def read(page: int) -> str:  # 서버는 호출마다 도구를 새로 만들고 흔적만 넘긴다
+        return WorkspaceTools(ix, pdf_trail=trail).call("ws_read_pdf", {"path": "long.pdf", "page": page})
+
+    assert all("차례로 넘기며" not in read(p) for p in (5, 4, 6, 7))  # 앞뒤 몇 쪽 확인은 괜찮다
+    flagged = read(8)
+    assert "차례로 넘기며" in flagged and "knowledge.grep" in flagged and "page 8 body" in flagged
+    # 다른 곳으로 건너뛰면 다시 센다
+    assert "차례로 넘기며" not in read(1)
+
+
+def test_ws_read_pdf_rejects_out_of_range_and_flags_same_page_repeat(tmp_path: Path) -> None:
+    """1쪽 PDF 에 page=2..N 호출 시 1쪽으로 클램핑하지 않고 명시적 범위 초과 오류를 반환한다."""
+    import pymupdf
+
+    pdf_dir = tmp_path / "one_pager"
+    pdf_dir.mkdir()
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 100), "Single page regulation document.", fontsize=11)
+    doc.save(str(pdf_dir / "single.pdf"))
+    doc.close()
+
+    ix = WorkspaceIndex.build([MountItem(str(pdf_dir), "rm_one", "one_pager", kind="dir")])
+    trail: dict = {}
+
+    first = WorkspaceTools(ix, pdf_trail=trail).call("ws_read_pdf", {"path": "single.pdf", "page": 1})
+    assert "Single page regulation document." in first
+    assert "[문서 끝: p.1/1" in first
+
+    # 같은 1쪽 반복 호출 시 반복 경고 출력
+    dup = WorkspaceTools(ix, pdf_trail=trail).call("ws_read_pdf", {"path": "single.pdf", "page": 1})
+    assert "반복 호출" in dup
+
+    # 2쪽 이상 / 0쪽 이하 / 범위 밖 pages 문자열은 명시적 오류 반환 (절대 1쪽 본문으로 클램핑 금지)
+    oob = WorkspaceTools(ix, pdf_trail=trail).call("ws_read_pdf", {"path": "single.pdf", "page": 2})
+    assert "범위(1~1쪽)를 벗어났습니다" in oob
+    assert "Single page regulation document." not in oob
+
+    oob_zero = WorkspaceTools(ix, pdf_trail=trail).call("ws_read_pdf", {"path": "single.pdf", "page": 0})
+    assert "범위(1~1쪽)를 벗어났습니다" in oob_zero
+
+    oob_range = WorkspaceTools(ix, pdf_trail=trail).call("ws_read_pdf", {"path": "single.pdf", "pages": "2-5"})
+    assert "유효한 페이지가 없습니다" in oob_range

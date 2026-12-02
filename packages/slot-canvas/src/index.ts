@@ -1,6 +1,7 @@
 export * from "./VDocPageSheet";
 export * from "./BlockStaticPreview";
 export * from "./MemoVDocPageSheet";
+export * from "./StaticBlocksPreview";
 export * from "./WindowedPageChunker";
 export * from "./AlignmentGuides";
 export * from "./InsertCursorButton";
@@ -13,3 +14,5 @@ export * from "./blocks/ImageBlockView";
 export * from "./block-views";
 export * from "./keyLayer";
 export * from "./mediaSrc";
+export * from "./styleContext";
+export * from "./useMarqueeSelection";

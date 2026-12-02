@@ -232,5 +232,37 @@
     }
    }
   }
+ },
+ {
+  "name": "ws_read_pdf",
+  "description": "볼트/마운트 안의 .pdf 파일 본문을 페이지 단위로 직접 읽거나 키워드로 검색한다. page 를 생략하면 총 페이지 수와 각 페이지 첫 줄 목차를, page(또는 pages='3-5')를 주면 해당 페이지의 실제 본문 텍스트를, with_boxes=true 를 주면 각 표/텍스트 블록의 정확한 0..1000 정규화 좌표(@bbox(ymin,xmin,ymax,xmax))까지 함께 반환한다(resource.mark 화면 마킹에 바로 사용). query 를 주면 일치하는 페이지·bbox·인용 문장을 반환한다.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string",
+     "description": "볼트 상대 경로 또는 파일명 (예: 07. 리소스_통합_테스트/resources/제안요청서_샘플_5P.pdf)"
+    },
+    "page": {
+     "type": "integer",
+     "description": "읽을 1-based 페이지 번호 (예: 5)"
+    },
+    "pages": {
+     "type": "string",
+     "description": "페이지 범위 (예: '3-5', '1,5')"
+    },
+    "query": {
+     "type": "string",
+     "description": "PDF 전체에서 찾을 키워드/문구 (일치 페이지, 0..1000 bbox, 주변 문장 반환)"
+    },
+    "with_boxes": {
+     "type": "boolean",
+     "description": "true 이면 각 텍스트 블록과 표의 0..1000 정규화 bbox([ymin,xmin,ymax,xmax])를 함께 반환한다. resource.mark 로 PDF 화면에 직접 근거 영역을 마킹할 때 사용"
+    }
+   },
+   "required": [
+    "path"
+   ]
+  }
  }
 ]

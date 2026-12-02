@@ -116,6 +116,7 @@ class KnowledgeDeck:
     status: DeckStatus = "queued"
     progress: int = 0
     stage: str = ""
+    stage_detail: dict[str, Any] = field(default_factory=dict)
     depth: str = "structural"
     job_id: str = ""
     error: str = ""
@@ -133,6 +134,17 @@ class KnowledgeDeck:
     files: list[dict[str, Any]] = field(default_factory=list)
     #: AI 가 쓸 섹션만 고른 것 (비면 전부). RM 에서 섹션 체크박스로 고른다.
     selected_sections: list[str] = field(default_factory=list)
+    #: 볼트 덱이면 그 볼트 id 와 덱 폴더(`<dir>/<이름>.kdeck`)의 볼트 상대 경로. 비면 서버 저장 덱(studio v1).
+    vault_id: str = ""
+    vault_dir: str = ""
+    #: 볼트 덱의 원본 — 볼트 상대 경로 (source_paths 는 색인 작업이 읽는 절대 경로)
+    source_vault_paths: list[str] = field(default_factory=list)
+    #: 색인할 때 원본의 [크기, 수정시각(ns)] — source_vault_paths 와 같은 순서. 달라지면 "원본 변경됨".
+    source_stamps: list[list[int]] = field(default_factory=list)
+
+    @property
+    def in_vault(self) -> bool:
+        return bool(self.vault_id and self.vault_dir)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -144,6 +156,7 @@ class KnowledgeDeck:
             "status": self.status,
             "progress": self.progress,
             "stage": self.stage,
+            **({"stageDetail": self.stage_detail} if self.stage_detail else {}),
             "depth": self.depth,
             "jobId": self.job_id,
             "error": self.error,
@@ -158,6 +171,9 @@ class KnowledgeDeck:
             "tags": self.tags,
             "files": self.files,
             "selectedSections": self.selected_sections,
+            **({"vaultId": self.vault_id, "vaultDir": self.vault_dir, "sourceVaultPaths": self.source_vault_paths,
+                "sourceStamps": self.source_stamps}
+               if self.vault_id else {}),
         }
 
     @classmethod
@@ -171,6 +187,7 @@ class KnowledgeDeck:
             status=data.get("status", "ready"),
             progress=int(data.get("progress", 100) or 0),
             stage=data.get("stage", ""),
+            stage_detail=dict(data.get("stageDetail") or {}),
             depth=data.get("depth", "structural"),
             job_id=data.get("jobId", ""),
             error=data.get("error", ""),
@@ -185,6 +202,10 @@ class KnowledgeDeck:
             tags=list(data.get("tags", []) or []),
             files=[f for f in (data.get("files") or []) if isinstance(f, dict)],
             selected_sections=[str(x) for x in (data.get("selectedSections") or [])],
+            vault_id=str(data.get("vaultId") or ""),
+            vault_dir=str(data.get("vaultDir") or ""),
+            source_vault_paths=[str(x) for x in (data.get("sourceVaultPaths") or [])],
+            source_stamps=[[int(v) for v in st][:2] for st in (data.get("sourceStamps") or []) if isinstance(st, list)],
         )
 
 

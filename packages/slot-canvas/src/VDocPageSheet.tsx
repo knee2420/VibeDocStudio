@@ -23,6 +23,7 @@ import {
   type VDocPage,
   type VDocSlot,
 } from "@vibe/vdoc-schema";
+import { formatPageFooterTemplate } from "@vibe/style-core";
 import { SlotRichTextEditor, type SlotAiAction } from "@vibe/slot-editor";
 
 import { AlignmentGuides } from "./AlignmentGuides";
@@ -35,6 +36,7 @@ import type { TableSelectionInfo } from "./InteractiveTable";
 import { CanvasKeyLayerContext, type CanvasKeyRegistrar } from "./keyLayer";
 import { ACCENT, BLOCK_DRAG_MIME, DROP_LINE, MEDIA_DRAG_MIME, NEW_BLOCK_DRAG_MIME } from "./tokens";
 import { FloatingSlotPopover } from "./FloatingSlotPopover";
+import { useVDocStyle } from "./styleContext";
 
 export interface TableSelectionTarget extends TableSelectionInfo {
   pageId: string;
@@ -103,6 +105,16 @@ export interface VDocPageSheetProps {
    * 고정 참조여야 한다 (상태는 감싸는 컴포넌트가 스스로 구독한다).
    */
   wrapSlotContent?: (slot: VDocSlot, content: React.ReactNode) => React.ReactNode;
+  /**
+   * 블록 전체를 감싼다 — 블록 단위 에셋 교체/추가 제안(Unified Diff)을 캔버스 위에 직접 띄운다.
+   * 고정 참조여야 한다 (상태는 감싸는 컴포넌트가 스스로 구독한다).
+   */
+  wrapBlockContent?: (block: LayoutBlock, content: React.ReactNode) => React.ReactNode;
+  /**
+   * 페이지 플로우 블록 목록 맨 아래에 덧붙이는 영역 (기준 블록 없는 새 에셋 블록 삽입 제안 등).
+   * 고정 참조여야 한다.
+   */
+  renderAfterPageBlocks?: (page: VDocPage) => React.ReactNode;
   pendingState?: PagePendingState | null;
   onCancelPendingPage?: (pageId: string) => void;
   onRetryPendingPage?: (pageId: string) => void;
@@ -173,6 +185,7 @@ const PageBlock = React.memo(
  * LayoutBlock kinds, with yesform/PandaDoc editing affordances on blocks and tables.
  */
 export const VDocPageSheet: React.FC<VDocPageSheetProps> = ({
+  totalPages,
   seamless = false,
   page,
   slots,
@@ -204,15 +217,18 @@ export const VDocPageSheet: React.FC<VDocPageSheetProps> = ({
   onSlotAiAction,
   renderInlineComposer,
   wrapSlotContent,
+  wrapBlockContent,
+  renderAfterPageBlocks,
   pendingState,
   onCancelPendingPage,
   onRetryPendingPage,
   onRemovePendingPage,
 }) => {
+  const docStyle = useVDocStyle();
   const editable = mode === "Editing" && !pendingState;
   const layout = page.layout;
-  /** Pages with their own typography let slots inherit it instead of the Studio defaults. */
-  const inheritsTypography = Boolean(layout);
+  /** Pages with their own typography or active StylePack let slots inherit it instead of Studio defaults. */
+  const inheritsTypography = Boolean(layout || docStyle);
   const [dropTarget, setDropTarget] = useState<{ blockId: string; edge: DropEdge } | null>(null);
   const [draggingBlockId, setDraggingBlockId] = useState<string | null>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -289,7 +305,9 @@ export const VDocPageSheet: React.FC<VDocPageSheetProps> = ({
     const isSelected = selectedSlotId === slotId;
     const isComposerOpen = composerOpenSlotId === slotId;
     const isLocked = !editable || Boolean(slot.constraints?.locked);
-    const slotChunks = slot.backDataRefs.map((cid) => backdata[cid]).filter(Boolean);
+    const slotChunks = (Array.isArray(slot.backDataRefs) ? slot.backDataRefs : [])
+      .map((cid) => backdata[cid])
+      .filter(Boolean);
 
     const alignClass =
       slot.constraints?.align === "right" ? "text-right" : slot.constraints?.align === "center" ? "text-center" : "";
@@ -359,8 +377,69 @@ export const VDocPageSheet: React.FC<VDocPageSheetProps> = ({
     );
   };
 
-  const cellSlot = (cell: TableCellLike, hAlignClass: string) =>
-    renderSlotBox(cell.slotId, {
+  const renderNestedBlocks = (nestedBlocks: readonly LayoutBlock[]) => (
+    <div className="flex w-full flex-col gap-2 text-left">
+      {nestedBlocks.map((nested) => {
+        const model = getBlockKind(nested.kind);
+        return (
+          <div
+            key={nested.blockId}
+            data-nested-block-id={nested.blockId}
+            className="min-w-0 w-full"
+            onClick={(e) => {
+              if (!editable) return;
+              e.stopPropagation();
+              onSelectBlock?.(nested.blockId);
+            }}
+          >
+            <BaseBlockWrapper
+              block={nested}
+              editable={editable}
+              selected={selectedBlockId === nested.blockId}
+              editing={Boolean(
+                selectedSlotId &&
+                  activeBlockId === nested.blockId &&
+                  selectedBlockId !== nested.blockId
+              )}
+              resizable={Boolean(model.layout?.resizable)}
+              hasOwnGrip={Boolean(model.layout?.ownGrip)}
+              locked={isBlockLocked(nested, slots)}
+              onSelectBlock={(id) => onSelectBlock?.(id)}
+              dropEdge={null}
+              canMoveUp={false}
+              canMoveDown={false}
+              onMoveUp={() => {}}
+              onMoveDown={() => {}}
+              onCopy={onCopyBlock ? () => onCopyBlock(page.pageId, nested.blockId) : undefined}
+              onToggleLock={() => onToggleBlockLock?.(page.pageId, nested.blockId)}
+              onDelete={() => onDeleteBlock(page.pageId, nested.blockId)}
+            >
+              {renderBlockBody(nested)}
+            </BaseBlockWrapper>
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const cellSlot = (cell: TableCellLike, hAlignClass: string) => {
+    if (cell.blocks && cell.blocks.length > 0) {
+      return (
+        <div
+          className={`w-full ${hAlignClass}`}
+          style={{
+            fontSize: cell.fontSize,
+            lineHeight: cell.lineHeight,
+            color: cell.color,
+            fontWeight: cell.fontWeight,
+            fontFamily: cell.fontFamily,
+          }}
+        >
+          {renderNestedBlocks(cell.blocks)}
+        </div>
+      );
+    }
+    return renderSlotBox(cell.slotId, {
       variant: "cell",
       className: hAlignClass,
       compact: Boolean(cell.compact || cell.padding),
@@ -371,8 +450,13 @@ export const VDocPageSheet: React.FC<VDocPageSheetProps> = ({
         fontWeight: cell.fontWeight,
         fontFamily: cell.fontFamily,
         textAlign: cell.hAlign as React.CSSProperties["textAlign"],
+        whiteSpace: cell.whiteSpace as React.CSSProperties["whiteSpace"],
+        fontVariantNumeric: cell.fontVariantNumeric as React.CSSProperties["fontVariantNumeric"],
+        paddingLeft: cell.listIndent,
+        textIndent: cell.hangingIndent,
       },
     });
+  };
 
   /** 블록 뷰에 넘기는 공통 연결 — 뷰는 이것만 보고 몸통을 그린다 (`block-views`). */
   const renderContext = (block: LayoutBlock): BlockRenderContext => ({
@@ -382,6 +466,7 @@ export const VDocPageSheet: React.FC<VDocPageSheetProps> = ({
     selectedBlockId: selectedBlockId ?? null,
     selectedSlotId,
     renderSlot: renderSlotBox,
+    renderNestedBlocks,
     renderSummary,
     tableBindings: (sectionId) => ({
       editable,
@@ -447,18 +532,23 @@ export const VDocPageSheet: React.FC<VDocPageSheetProps> = ({
     );
   }
 
-  const pageDims = resolvePageDimensionsPx(page);
-  const contentPadding = layout?.margin ? "" : page.hideHeaderFooter ? "px-14 pt-12 pb-12" : "px-10 py-6";
+  const basePageDims = resolvePageDimensionsPx(page);
+  const pageDims = {
+    width: page.pageRect?.width ?? docStyle?.pageGrid.width ?? basePageDims.width,
+    height: basePageDims.height,
+  };
+  const effectiveMargin = layout?.margin ?? docStyle?.pageGrid.margins;
+  const contentPadding = effectiveMargin ? "" : page.hideHeaderFooter ? "px-14 pt-12 pb-12" : "px-10 py-6";
   const contentStyle: React.CSSProperties = {
     display: "flex",
     flexDirection: "column",
-    gap: layout?.blockGap ?? (page.hideHeaderFooter ? 20 : 24),
-    ...(layout?.margin
+    gap: layout?.blockGap ?? docStyle?.pageGrid.blockGap ?? (page.hideHeaderFooter ? 20 : 24),
+    ...(effectiveMargin
       ? {
-          paddingTop: layout.margin.top,
-          paddingRight: layout.margin.right,
-          paddingBottom: layout.margin.bottom,
-          paddingLeft: layout.margin.left,
+          paddingTop: effectiveMargin.top,
+          paddingRight: effectiveMargin.right,
+          paddingBottom: effectiveMargin.bottom,
+          paddingLeft: effectiveMargin.left,
         }
       : {}),
   };
@@ -466,12 +556,12 @@ export const VDocPageSheet: React.FC<VDocPageSheetProps> = ({
     width: pageDims.width,
     minWidth: pageDims.width,
     maxWidth: pageDims.width,
-    minHeight: pageDims.height,
-    backgroundColor: layout?.background ?? undefined,
-    fontFamily: layout?.fontFamily,
-    fontSize: layout?.fontSize,
-    color: layout?.color,
-    lineHeight: layout?.lineHeight,
+    minHeight: seamless ? undefined : pageDims.height,
+    backgroundColor: layout?.background ?? docStyle?.pageGrid.background ?? undefined,
+    fontFamily: layout?.fontFamily ?? docStyle?.bodyText.fontFamily,
+    fontSize: layout?.fontSize ?? docStyle?.bodyText.fontSize,
+    color: layout?.color ?? docStyle?.bodyText.color,
+    lineHeight: layout?.lineHeight ?? docStyle?.bodyText.lineHeight,
     ...(layout?.exactText ? { fontKerning: "none", fontVariantLigatures: "none" } : {}),
   };
   const flowIndexes = page.blocks.map((b, i) => (b.frame ? -1 : i)).filter((i) => i >= 0);
@@ -582,7 +672,7 @@ export const VDocPageSheet: React.FC<VDocPageSheetProps> = ({
   const renderFramedOrFlowBlock = (block: LayoutBlock, bIdx: number) => {
     const model = getBlockKind(block.kind);
     const frame = block.frame;
-    return (
+    const inner = (
       <BaseBlockWrapper
         block={block}
         editable={editable}
@@ -615,24 +705,43 @@ export const VDocPageSheet: React.FC<VDocPageSheetProps> = ({
         {renderBlockBody(block)}
       </BaseBlockWrapper>
     );
+    return wrapBlockContent ? wrapBlockContent(block, inner) : inner;
   };
 
   const renderRef = useRef(renderFramedOrFlowBlock);
   renderRef.current = renderFramedOrFlowBlock;
   const renderBlock = useCallback((block: LayoutBlock, bIdx: number) => renderRef.current(block, bIdx), []);
 
+  const containsBlockId = (blk: LayoutBlock, targetId: string | null | undefined): boolean => {
+    if (!targetId) return false;
+    if (blk.blockId === targetId) return true;
+    if (blk.kind === "structured-table") {
+      return blk.rows.some((r) =>
+        r.cells.some((c) => Boolean(c.blocks?.some((nb) => containsBlockId(nb, targetId))))
+      );
+    }
+    if (blk.kind === "columns-grid" && blk.columns) {
+      return blk.columns.some((col) =>
+        Boolean(col.blocks?.some((nb) => containsBlockId(nb, targetId)))
+      );
+    }
+    return false;
+  };
+
   /** 블록에 관계있는 선택만 남긴 렌더 입력. */
   const pageBlock = (block: LayoutBlock, bIdx: number) => {
     const ids = blockSlotIdsOf(block);
     const inBlock = (id: string | null | undefined) => (id && ids.includes(id) ? id : "");
     const composerHere = inBlock(composerOpenSlotId);
+    const selectedInside = containsBlockId(block, selectedBlockId) ? (selectedBlockId ?? "") : "";
     const sig = [
       editable ? 1 : 0,
       inBlock(selectedSlotId),
       composerHere,
-      selectedBlockId === block.blockId ? 1 : 0,
+      selectedInside,
       dropTarget?.blockId === block.blockId ? dropTarget.edge : "",
       page.blocks.length,
+      docStyle ? `${docStyle.resolvedPack.packId}:${docStyle.resolvedPack.mode}:${docStyle.pack.updatedAt ?? ""}` : "",
     ].join("");
     return (
       <PageBlock
@@ -790,6 +899,7 @@ export const VDocPageSheet: React.FC<VDocPageSheetProps> = ({
               </div>
             );
           })}
+          {renderAfterPageBlocks?.(page)}
         </div>
 
         {/* Fixed-position blocks, placed by their frame in sheet coordinates. */}
@@ -868,7 +978,31 @@ export const VDocPageSheet: React.FC<VDocPageSheetProps> = ({
 
         {!page.hideHeaderFooter && (
           <div className="px-10 py-3 border-t border-transparent hover:border-dashed hover:border-slate-200">
-            {renderSlotBox(page.footerSlotId, { className: "text-xs text-slate-500" })}
+            {(() => {
+              const footerSlot = page.footerSlotId ? slots[page.footerSlotId] : undefined;
+              const hasFooterText = Boolean(
+                footerSlot?.content && footerSlot.content.replace(/<[^>]*>/g, "").trim().length > 0
+              );
+              if (hasFooterText || !docStyle?.pageGrid.footerTemplate) {
+                return renderSlotBox(page.footerSlotId, { className: "text-xs text-slate-500" });
+              }
+              const formatted = formatPageFooterTemplate(
+                docStyle.pageGrid.footerTemplate,
+                page.pageNumber,
+                totalPages
+              );
+              const alignClass =
+                docStyle.pageGrid.footerAlign === "left"
+                  ? "text-left"
+                  : docStyle.pageGrid.footerAlign === "right"
+                    ? "text-right"
+                    : "text-center";
+              return (
+                <div data-page-footer-template="" className={`text-xs text-slate-600 select-none ${alignClass}`}>
+                  {formatted}
+                </div>
+              );
+            })()}
           </div>
         )}
 

@@ -1,5 +1,5 @@
 import React from "react";
-import { BookOpen, ChevronDown, ChevronUp, Database, FolderTree, GitPullRequestDraft, Layers } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronUp, Database, FolderTree, GitPullRequestDraft, Layers, Sparkles } from "lucide-react";
 
 import type { EntityInfo, EntityRegistry } from "@vibe/ai-kernel";
 
@@ -36,7 +36,8 @@ export const MarkdownText: React.FC<MarkdownTextProps> = ({
     () => entities?.list() ?? null
   );
 
-  const blocks = React.useMemo(() => parseBlocks(text, entities), [text, entities, resolvers]); // eslint-disable-line react-hooks/exhaustive-deps
+  const openResource = surface?.openResource;
+  const blocks = React.useMemo(() => parseBlocks(text, entities, openResource), [text, entities, resolvers, openResource]); // eslint-disable-line react-hooks/exhaustive-deps
   const collectedEntities = React.useMemo(() => (showGroupByFooter ? extractEntities(text, entities) : []), [text, entities, resolvers, showGroupByFooter]);
 
   return (
@@ -236,14 +237,108 @@ function extractEntities(text: string, entities: EntityRegistry | null): EntityI
 
 // --- 블록 및 인라인 파싱 -----------------------------------------------------------
 
-function parseBlocks(text: string, entities: EntityRegistry | null): React.ReactNode[] {
-  const inline = (value: string) => inlineNodes(value, entities);
+const AGUI_ASSET_PICKS_LINE = /^\s*<<\s*agui\s*:\s*asset-picks\s*:\s*([^>\n]+)>>\s*$/i;
+
+const AguiAssetPickGroup: React.FC<{ assetIds: readonly string[] }> = ({ assetIds }) => {
+  const surface = useAiSurface();
+  if (assetIds.length === 0) return null;
+  return (
+    <div
+      data-testid="agui-asset-pick-group"
+      className="my-2 space-y-1.5 rounded-xl border border-emerald-200 bg-emerald-50/60 p-2"
+    >
+      <div className="flex items-center gap-1 text-[10.5px] font-bold text-emerald-800">
+        <Sparkles className="h-3 w-3 text-emerald-600" />
+        <span>추천 문서 에셋 ({assetIds.length}) · 바로 적용하거나 미리보기</span>
+      </div>
+      <div className="space-y-1.5">
+        {assetIds.map((rawId) => {
+          const id = rawId.trim();
+          const card = surface?.resolveAssetCard?.(id) ?? {
+            id,
+            title: id,
+            badges: [],
+            summary: "볼트에 등록된 문서 에셋",
+          };
+          return (
+            <div
+              key={id}
+              data-testid={`agui-asset-pick-card-${id}`}
+              className="rounded-lg border border-emerald-200/90 bg-white p-2 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="truncate text-[12px] font-semibold text-slate-900">{card.title}</div>
+                  {card.badges.length > 0 && (
+                    <div className="mt-0.5 flex flex-wrap gap-1">
+                      {card.badges.slice(0, 4).map((badge) => (
+                        <span
+                          key={badge}
+                          className="rounded bg-slate-100 px-1.5 py-px text-[9.5px] font-medium text-slate-600"
+                        >
+                          {badge}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+              {card.summary && (
+                <p className="mt-1 line-clamp-2 text-[11px] leading-snug text-slate-500">{card.summary}</p>
+              )}
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {surface?.previewAsset && (
+                  <button
+                    type="button"
+                    data-testid={`agui-asset-pick-preview-${id}`}
+                    onClick={() => surface.previewAsset?.(id)}
+                    className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2 py-1 text-[10.5px] font-semibold text-white transition-colors hover:bg-emerald-500 cursor-pointer"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    <span>내 내용으로 미리보기</span>
+                  </button>
+                )}
+                {surface?.insertAssetSkeleton && (
+                  <button
+                    type="button"
+                    data-testid={`agui-asset-pick-skeleton-${id}`}
+                    onClick={() => surface.insertAssetSkeleton?.(id)}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[10.5px] font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <span>뼈대 꽂기</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+function parseBlocks(
+  text: string,
+  entities: EntityRegistry | null,
+  openResource?: (rawTag: string) => void
+): React.ReactNode[] {
+  const inline = (value: string) => inlineNodes(value, entities, openResource);
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const out: React.ReactNode[] = [];
   let i = 0;
   let key = 0;
   while (i < lines.length) {
     const line = lines[i];
+    const aguiMatch = AGUI_ASSET_PICKS_LINE.exec(line);
+    if (aguiMatch) {
+      const ids = aguiMatch[1]
+        .split(/[,\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      out.push(<AguiAssetPickGroup key={`agui-${key++}`} assetIds={ids} />);
+      i++;
+      continue;
+    }
     if (line.trim().startsWith("```")) {
       const lang = line.trim().slice(3).trim();
       const body: string[] = [];
@@ -306,7 +401,12 @@ function parseBlocks(text: string, entities: EntityRegistry | null): React.React
       continue;
     }
     const para: string[] = [];
-    while (i < lines.length && lines[i].trim() && !/^(#{1,4}\s|```|\s*[-*]\s|\s*\d+[.)]\s|\s*>)/.test(lines[i])) {
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^(#{1,4}\s|```|\s*[-*]\s|\s*\d+[.)]\s|\s*>)/.test(lines[i]) &&
+      !AGUI_ASSET_PICKS_LINE.test(lines[i])
+    ) {
       para.push(lines[i++]);
     }
     out.push(
@@ -334,9 +434,63 @@ export function attachTrailingLines(baseId: string, tail: string): { id: string;
   return { id: `${baseId}#L${start}-L${end}`, consumed: m[0].length };
 }
 
-function inlineNodes(text: string, entities: EntityRegistry | null): React.ReactNode[] {
+function formatChatResourceLabel(rawTag: string): { icon: string; head: string; quote: string } {
+  const inner = rawTag.replace(/^<<\s*resource\s*:\s*/i, "").replace(/\s*>>$/, "").trim();
+  const pipeIdx = inner.indexOf("|");
+  const addr = (pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner).trim();
+  const quote = pipeIdx >= 0 ? inner.slice(pipeIdx + 1).trim() : "";
+  const isWeb = /^https?:\/\//i.test(addr);
+  const wikiM = /\[\[([^[\]|]+)(?:\|[^[\]]+)?\]\]/.exec(addr);
+  const rawTarget = wikiM ? wikiM[1].split("#")[0].trim() : addr.split(/\s+/)[0] ?? addr;
+  let shortTarget = rawTarget;
+  if (isWeb) {
+    try {
+      shortTarget = new URL(rawTarget).hostname;
+    } catch {
+      shortTarget = rawTarget.slice(0, 28);
+    }
+  } else {
+    shortTarget = rawTarget.replace(/^vault:\/\//i, "").split("/").pop() || rawTarget;
+  }
+  const icon = isWeb
+    ? "🌐"
+    : /\.pdf$/i.test(rawTarget)
+      ? "📕"
+      : /\.(png|jpe?g|gif|webp|svg)$/i.test(rawTarget)
+        ? "🖼"
+        : /\.csv$/i.test(rawTarget)
+          ? "📊"
+          : /\.ref$/i.test(rawTarget)
+            ? "🗂"
+            : /\.vdoc(\.json)?$/i.test(rawTarget)
+              ? "📐"
+              : /\.outline$/i.test(rawTarget)
+                ? "🌿"
+                : "📄";
+  const pageM = /#p(\d+)\b/i.exec(addr);
+  const lineM = /#L(\d+)(?:-L?(\d+))?\b/i.exec(addr);
+  const bboxM = /[@#]bbox\(/i.exec(addr);
+  const loc = [
+    pageM ? `p.${pageM[1]}` : "",
+    lineM ? (lineM[2] ? `L${lineM[1]}-L${lineM[2]}` : `L${lineM[1]}`) : "",
+    bboxM ? "영역" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return {
+    icon,
+    head: `${shortTarget}${loc ? ` · ${loc}` : ""}`,
+    quote: quote.length > 42 ? `${quote.slice(0, 41)}…` : quote,
+  };
+}
+
+function inlineNodes(
+  text: string,
+  entities: EntityRegistry | null,
+  openResource?: (rawTag: string) => void
+): React.ReactNode[] {
   const parts: React.ReactNode[] = [];
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*|\[(?:\[[^\]]*\]|[^\]])+\]\([^)]+\))/g;
+  const pattern = /(<<\s*resource\s*:[^>\n]+\s*>>|`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*|\[(?:\[[^\]]*\]|[^\]])+\]\([^)]+\))/gi;
   let last = 0;
   let key = 0;
   const pushText = (value: string) => {
@@ -365,7 +519,26 @@ function inlineNodes(text: string, entities: EntityRegistry | null): React.React
     const tail = text.slice(match.index! + token.length);
 
     if (match.index! > last) pushText(text.slice(last, match.index));
-    if (token.startsWith("`")) {
+    if (/^<<\s*resource\s*:/i.test(token)) {
+      const info = formatChatResourceLabel(token);
+      parts.push(
+        <button
+          key={`res-${key++}`}
+          type="button"
+          data-testid="chat-resource-chip"
+          onClick={() => openResource?.(token)}
+          title={`클릭 시 페어 탭으로 열고 하이라이트 · ${token}`}
+          className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-md border border-cyan-500/45 bg-cyan-50 px-1.5 py-0.5 align-baseline text-[11.5px] font-medium text-cyan-900 transition-colors hover:border-cyan-600 hover:bg-cyan-100 cursor-pointer"
+        >
+          <span>{info.icon}</span>
+          <span className="truncate">{info.head}</span>
+          {info.quote && (
+            <span className="truncate text-cyan-700/90 font-normal">| “{info.quote}”</span>
+          )}
+        </button>
+      );
+      last = match.index! + token.length;
+    } else if (token.startsWith("`")) {
       const body = token.slice(1, -1);
       const code = (
         <code key={key++} className="px-1 py-0.5 rounded bg-slate-100 text-[12px] font-mono text-rose-700">
@@ -382,7 +555,7 @@ function inlineNodes(text: string, entities: EntityRegistry | null): React.React
         last = match.index! + token.length;
       }
     } else if (token.startsWith("**")) {
-      parts.push(<strong key={key++}>{inlineNodes(token.slice(2, -2), entities)}</strong>);
+      parts.push(<strong key={key++}>{inlineNodes(token.slice(2, -2), entities, openResource)}</strong>);
       last = match.index! + token.length;
     } else if (token.startsWith("[")) {
       const sepIdx = token.lastIndexOf("](");
@@ -403,6 +576,33 @@ function inlineNodes(text: string, entities: EntityRegistry | null): React.React
           />
         );
         last = match.index! + token.length + attached.consumed;
+      } else if (/^https?:\/\//i.test(href)) {
+        parts.push(
+          <a
+            key={key++}
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={href}
+            className="text-blue-700 underline decoration-blue-400/70 underline-offset-2 transition-colors hover:text-blue-900 hover:decoration-blue-700 cursor-pointer"
+          >
+            {label}
+          </a>
+        );
+        last = match.index! + token.length;
+      } else if (/^vault:\/\//i.test(href) && openResource) {
+        parts.push(
+          <button
+            key={key++}
+            type="button"
+            onClick={() => openResource(`<<resource: ${href}>>`)}
+            title={`클릭 시 워크벤치에서 열기 · ${href}`}
+            className="text-blue-700 underline decoration-dotted underline-offset-2 transition-colors hover:text-blue-900 hover:decoration-solid cursor-pointer"
+          >
+            {label}
+          </button>
+        );
+        last = match.index! + token.length;
       } else {
         parts.push(
           <span key={key++} className="text-blue-700 underline decoration-dotted" title={href}>

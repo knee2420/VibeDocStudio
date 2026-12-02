@@ -37,11 +37,14 @@ class KnowledgeToolbox:
     """assistant 의 `ServerToolbox` 포트 구현."""
 
     def __init__(self, files: DeckFiles, skill_dir: Optional[Path] = None,
-                 deck_exists: Optional[Callable[[str], bool]] = None) -> None:
+                 deck_exists: Optional[Callable[[str], bool]] = None,
+                 vault_sources: Optional[Callable[[str], list[str]]] = None) -> None:
         self._files = files
         self._skill_dir = skill_dir
         self._readers: dict[str, DeckReader] = {}
         self._deck_exists = deck_exists
+        #: 볼트 덱이면 덱 id → 원본의 볼트 상대 경로들 (카드 근거를 화면의 원본 파일로 잇는다)
+        self._vault_sources = vault_sources
 
     # --- 포트 ----------------------------------------------------------------------
 
@@ -78,6 +81,9 @@ class KnowledgeToolbox:
         """도구 카드 한 줄 요약."""
         short = {
             "knowledge.toc": lambda a: f"목차 {a.get('sectionId') or ''}".strip(),
+            "knowledge.synthesis": lambda a: f"문서 전체 종합 {a.get('deckId') or ''}".strip(),
+            "knowledge.locate": lambda a: f"위치 역매핑 p.{a.get('page', '?')}",
+            "knowledge.filter_blocks": lambda a: f"블록 필터 {', '.join(a.get('roles') or [])}".strip(),
             "knowledge.lookup": lambda a: f"색인 찾기: {a.get('query', '')}",
             "knowledge.grep": lambda a: f"원문 grep: {a.get('pattern', '')}",
             "knowledge.section": lambda a: f"섹션 {a.get('sectionId', '')}",
@@ -95,12 +101,48 @@ class KnowledgeToolbox:
             raise KeyError(f"알 수 없는 도구: {name}")
         if not scope:
             raise PermissionError("이 대화에 첨부된 지식 덱이 없습니다. Resource Manager 에서 덱을 첨부하세요.")
-        deck_ids = self._resolve_decks(args.get("deckId"), scope, allow_all=name in ("knowledge.lookup", "knowledge.grep", "knowledge.assets"))
+        deck_ids = self._resolve_decks(
+            args.get("deckId"),
+            scope,
+            allow_all=name in ("knowledge.lookup", "knowledge.grep", "knowledge.assets", "knowledge.synthesis", "knowledge.filter_blocks"),
+        )
         if len(deck_ids) > 1:
             return {"byDeck": [{"deckId": split_scope_ref(ref)[0], **self._run_one(name, args, ref)} for ref in deck_ids]}
         return {"deckId": split_scope_ref(deck_ids[0])[0], **self._run_one(name, args, deck_ids[0])}
 
     # --- 내부 ----------------------------------------------------------------------
+
+    def vault_path(self, deck_id: str, anchor_source: str) -> Optional[str]:
+        """카드 원본 이름(`RFP.pdf` · `사업/메모.md`) → 볼트 상대 경로. 볼트 덱이 아니면 None."""
+        if not self._vault_sources or not anchor_source:
+            return None
+        try:
+            sources = self._vault_sources(split_scope_ref(deck_id)[0]) or []
+        except Exception:
+            return None
+        name = anchor_source.replace("\\", "/").split("#", 1)[0]
+        for src in sources:
+            base = src.rsplit("/", 1)[-1]
+            parent = src.rsplit("/", 1)[0] if "/" in src else ""
+            if name == base or name.startswith(base + "/"):  # 파일 원본 · 폴더 원본(접두가 폴더 이름)
+                return f"{parent}/{name}" if parent else name
+        return None
+
+    def _with_vault_paths(self, deck_id: str, value: Any) -> Any:
+        """도구 결과의 `source` 옆에 `vaultPath` 를 붙인다 — ws_read_pdf · resource.mark 에 바로 쓴다."""
+        if not self._vault_sources:
+            return value
+        if isinstance(value, list):
+            return [self._with_vault_paths(deck_id, v) for v in value]
+        if isinstance(value, dict):
+            out = {k: self._with_vault_paths(deck_id, v) for k, v in value.items()}
+            src = value.get("source")
+            if isinstance(src, str) and "vaultPath" not in out:
+                vp = self.vault_path(deck_id, src)
+                if vp:
+                    out["vaultPath"] = vp
+            return out
+        return value
 
     def _reader(self, ref: str) -> Optional[DeckReader]:
         """덱 읽기 — `ref` 에 섹션 표시가 있으면 그 섹션만 보이는 창을 준다."""
@@ -125,11 +167,30 @@ class KnowledgeToolbox:
         raise ValueError(f"덱이 여러 개 첨부됐습니다. deckId 를 지정하세요: {', '.join(by_id)}")
 
     def _run_one(self, name: str, args: dict[str, Any], deck_id: str) -> dict[str, Any]:
+        return self._with_vault_paths(deck_id, self._run_raw(name, args, deck_id))
+
+    def _run_raw(self, name: str, args: dict[str, Any], deck_id: str) -> dict[str, Any]:
         reader = self._reader(deck_id)
         if reader is None:
             raise FileNotFoundError(f"덱이 아직 색인되지 않았습니다: {deck_id}")
         if name == "knowledge.toc":
             return reader.toc(args.get("sectionId"), max_level=int(args.get("maxLevel") or 3))
+        if name == "knowledge.synthesis":
+            return reader.synthesis()
+        if name == "knowledge.locate":
+            return reader.locate(
+                int(args.get("page") or 1),
+                args.get("bbox"),
+                source=str(args.get("source") or ""),
+            )
+        if name == "knowledge.filter_blocks":
+            return reader.filter_blocks(
+                node_ids=[str(x) for x in (args.get("nodeIds") or [])] or None,
+                section_ids=[str(x) for x in (args.get("sectionIds") or [])] or None,
+                roles=[str(x) for x in (args.get("roles") or [])] or None,
+                query=str(args.get("query") or ""),
+                limit=int(args.get("limit") or 60),
+            )
         if name == "knowledge.lookup":
             return reader.lookup(str(args.get("query") or ""))
         if name == "knowledge.grep":
@@ -165,10 +226,14 @@ class KnowledgeToolbox:
         sha = next((s.get("sha") for s in reader.manifest().get("sources", []) if s.get("path") == source_path), None)
         elements = "; ".join(f"{e['name']}: {e.get('detail', '')}" for e in card["elements"][:8])
         excerpt = f"[{card['title']}] {card['summary']}\n요소: {elements}\n원문:\n{src['text']}"
+        page = card.get("page")
+        vault_path = self.vault_path(deck_id, source_path)
         return {
             "kind": EVIDENCE_KCARD, "refId": f"{deck_id}:{card_id}", "label": f"{card_id} {card['title']}",
             "deckId": deck_id, "cardId": card_id, "sourcePath": source_path, "lines": lines, "sourceSha": sha,
             "excerpt": excerpt, "tier": tier,
+            **({"page": page} if page else {}),
+            **({"vaultPath": vault_path} if vault_path else {}),
         }
 
     def resolve_evidence(self, locators: list[dict[str, Any]]) -> list[dict[str, Any]]:

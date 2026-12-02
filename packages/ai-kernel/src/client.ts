@@ -1,4 +1,4 @@
-import type { AssistantEvent, ContextRef, EngineStatus, PermissionMode, ToolManifestEntry } from "./types";
+import type { AssistantEvent, ContextRef, EngineStatus, PermissionMode, ToolManifestEntry, VaultFsBatchSummary } from "./types";
 import { contextRole } from "./types";
 
 export interface AssistantClientOptions {
@@ -48,6 +48,19 @@ export interface ToolResultPayload {
 
 export type EventHandler = (event: AssistantEvent) => void;
 
+export interface AssistantSessionInfo {
+  sessionId: string;
+  label: string | null;
+  retained: boolean;
+  /** 지금 턴을 실행 중인가 */
+  running: boolean;
+  /** 프론트 도구 결과를 기다리는 호출 수 */
+  pendingCalls: number;
+  idleSeconds: number;
+  provider: string;
+  model: string;
+}
+
 export class AssistantHttpError extends Error {
   constructor(
     message: string,
@@ -75,8 +88,19 @@ export class AssistantClient {
     return this.json("POST", "/api/assistant/warmup");
   }
 
-  createSession(engine?: { provider?: string; model?: string }): Promise<{ sessionId: string; provider: string; model: string }> {
-    return this.json("POST", "/api/assistant/sessions", engine ?? {});
+  /** `retain` 세션은 서버 유휴 정리(30분)에서 닫히지 않는다 (엔진 프로세스만 내린다). */
+  createSession(options?: {
+    provider?: string;
+    model?: string;
+    retain?: boolean;
+    label?: string;
+  }): Promise<{ sessionId: string; provider: string; model: string }> {
+    return this.json("POST", "/api/assistant/sessions", options ?? {});
+  }
+
+  /** 서버에 살아 있는 대화 세션 목록 (새로고침 뒤 대시보드가 실행 상태를 맞춰 본다). */
+  listSessions(): Promise<{ sessions: AssistantSessionInfo[] }> {
+    return this.json("GET", "/api/assistant/sessions");
   }
 
   /** `keepalive` 는 페이지를 떠나는 중에도 요청이 끝까지 가게 한다 (새로고침 · 탭 닫기). */
@@ -122,6 +146,16 @@ export class AssistantClient {
   /** AI 설정(`/api/runtime/policy`)의 1순위 엔진 · 모델을 바꾼다 — 모달과 Composer 헤더가 같은 원장을 쓴다. */
   updatePrimaryEngine(provider: string, model: string): Promise<unknown> {
     return this.json("PUT", "/api/runtime/policy", { primaryProvider: provider, primaryModel: model });
+  }
+
+  /** 볼트 FS 트랜잭션 이력 조회 (`vf_*` 실행 배치 목록). */
+  listFsBatches(sessionId: string): Promise<{ batches: VaultFsBatchSummary[] }> {
+    return this.json("GET", `/api/assistant/sessions/${encodeURIComponent(sessionId)}/fs-batches`);
+  }
+
+  /** 볼트 FS 트랜잭션 1클릭 되돌리기 (`vf_undo`). */
+  undoFsBatch(sessionId: string, batchId: string): Promise<{ ok: boolean; message: string; batchId: string }> {
+    return this.json("POST", `/api/assistant/sessions/${encodeURIComponent(sessionId)}/fs-batches/${encodeURIComponent(batchId)}/undo`);
   }
 
   // --- 내부 ---------------------------------------------------------------------
@@ -200,7 +234,21 @@ async function errorText(res: Response): Promise<string> {
 function toWireContext(ref: ContextRef) {
   // 역할은 명시한 첨부(handle 이 있는 것)에만 붙인다 — 자동 첨부(현재 선택 · 문서)는 배경 정보.
   const role = ref.handle ? contextRole(ref) : "";
-  return { kind: ref.kind, id: ref.id, label: ref.label, content: ref.content ?? "", role, handle: ref.handle ?? "" };
+  return {
+    kind: ref.kind,
+    id: ref.id,
+    label: ref.label,
+    content: ref.content ?? "",
+    role,
+    handle: ref.handle ?? "",
+    ...(ref.media
+      ? {
+          mimeType: ref.media.mimeType,
+          dataBase64: ref.media.dataBase64 ?? "",
+          vaultPath: ref.media.vaultPath ?? "",
+        }
+      : {}),
+  };
 }
 
 function toWireMessage(payload: SendMessagePayload) {

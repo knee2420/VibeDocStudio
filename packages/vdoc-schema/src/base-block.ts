@@ -4,6 +4,8 @@
  * Every block inherits identity, placement/frame, and lock state from this base.
  */
 
+import type { StyleOverrideDelta } from "@vibe/style-core";
+
 export interface BlockFrameRect {
   x: number;
   y: number;
@@ -33,9 +35,21 @@ export const LAYOUT_BLOCK_KINDS = [
   "link-card",
   "divider",
   "hero",
+  "web-form",
 ] as const;
 
 export type LayoutBlockKind = (typeof LAYOUT_BLOCK_KINDS)[number];
+
+export interface VDocAssetRef {
+  /** 적용된 구조 에셋의 불변 ID (`VDocAsset.assetId`). */
+  assetId: string;
+  /** 볼트 공용 `.vasset` 파일 포인터 (예: `"vault://.vibedoc/assets/table-category-rich-cell.vasset"`). */
+  assetPath?: string;
+  /** 적용 당시 원본 `.outline` 데이터의 해시 (원본 변경 시 재적용 알림용). */
+  sourceInputHash?: string;
+  /** 마지막 에셋 적용 시각 (ISO 8601). */
+  appliedAt: string;
+}
 
 export interface BaseLayoutBlock {
   blockId: string;
@@ -47,5 +61,13 @@ export interface BaseLayoutBlock {
   /** Explicit vertical space before this flow block in CSS px (when blockGap is 0). */
   spaceBefore?: number;
   locked?: boolean;
+  /** Optional explicit Composite Style key inside the bound StylePack. */
+  styleKey?: string;
+  /** Figma-style Instance Override delta applied on top of the active StylePack. */
+  styleOverrides?: StyleOverrideDelta;
+  /** Immutable OutlineNode.id provenance pointer for non-destructive `.outline` ↔ `.vdoc` sync. */
+  sourceNodeId?: string;
+  /** Applied structural Asset reference pointer (never duplicates asset definition). */
+  assetRef?: VDocAssetRef;
 }
 

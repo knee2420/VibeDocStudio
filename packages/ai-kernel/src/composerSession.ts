@@ -90,6 +90,14 @@ const RECAP = coreMessages.recap;
 export interface ComposerPersistence {
   load(key: string): ComposerSnapshot | null;
   save(key: string, snapshot: ComposerSnapshot): void;
+  /** 대화 기록을 지운다 (완료 이력 정리). 없으면 지우지 않는다. */
+  remove?(key: string): void;
+}
+
+/** 서버 세션을 만들 때 함께 보내는 값 (기준점 세션: 유휴 정리에서 닫지 않게 `retain`). */
+export interface ComposerSessionOptions {
+  retain?: boolean;
+  label?: string;
 }
 
 export interface ComposerSnapshot {
@@ -137,8 +145,24 @@ export class ComposerSessionController {
   private needsRecap = false;
   /** 실행 중에 문서가 바뀌면, 실행이 끝난 뒤 그 대화로 옮긴다 */
   private pendingKey: string | null = null;
+  private sessionOptions: ComposerSessionOptions = {};
 
   constructor(private readonly runtime: AiRuntime) {}
+
+  /** 다음에 만드는 서버 세션에 붙일 값 (이미 있는 세션에는 영향 없음). */
+  setSessionOptions(options: ComposerSessionOptions): void {
+    this.sessionOptions = { ...options };
+  }
+
+  /** 사용자가 고른 엔진 (없으면 서버 기본값) — 새 세션이 메인 세션의 엔진을 물려받을 때 쓴다. */
+  engineChoice(): { provider: string; model: string } | null {
+    return this.engineOverride ? { ...this.engineOverride } : null;
+  }
+
+  /** 지금 묶인 대화 키 */
+  currentConversationKey(): string | null {
+    return this.conversationKey;
+  }
 
   // --- 대화 보존 (문서별) --------------------------------------------------------
 
@@ -344,11 +368,62 @@ export class ComposerSessionController {
     void this.client.closeSession(id, { keepalive: true });
   }
 
+  /**
+   * 페이지를 떠날 때 — 실행만 끊고 서버 세션은 남긴다 (유지 세션: 다음에 열면 같은 대화를 잇는다).
+   * 스트림이 끊기면 서버가 진행 중인 턴을 취소한다.
+   */
+  detachOnPageExit(): void {
+    this.abort?.abort();
+    this.flushSave();
+  }
+
+  /** 미뤄 둔 저장을 지금 한다 (런타임을 내리기 전에). */
+  persistNow(): void {
+    this.flushSave();
+  }
+
+  /**
+   * 대화를 끝낸다 — 실행 · 대기열을 멈추고 서버 세션(agy)을 닫는다. 대화 기록은 남긴다 (완료 이력에서 다시 본다).
+   * 늦게 도착하는 이벤트가 끼지 않게 세대를 올린다.
+   */
+  async release(): Promise<void> {
+    this.generation++;
+    this.stop();
+    const old = this.state.sessionId;
+    this.deferred = [];
+    this.asyncRuns = [];
+    this.pendingCallItems = [];
+    this.finishStreamingItems();
+    this.set({ sessionId: null, status: "idle", queue: [], items: this.state.items.map(settleItem) });
+    this.flushSave();
+    if (old) {
+      try {
+        await this.client.closeSession(old);
+      } catch {
+        /* 이미 닫힌 세션 */
+      }
+    }
+  }
+
+  /** 대화 기록을 저장소에서 지운다 (메모리 상태도 비운다). */
+  forget(): void {
+    clearTimeout(this.saveTimer);
+    const key = this.conversationKey;
+    this.conversationKey = null;
+    if (key) {
+      try {
+        this.persistence?.remove?.(key);
+      } catch {
+        /* 무시 */
+      }
+    }
+  }
+
   // --- 루프 ---------------------------------------------------------------------
 
   private async ensureSession(): Promise<string> {
     if (this.state.sessionId) return this.state.sessionId;
-    const created = await this.client.createSession(this.engineOverride ?? undefined);
+    const created = await this.client.createSession({ ...(this.engineOverride ?? {}), ...this.sessionOptions });
     this.set({ sessionId: created.sessionId, engine: { provider: created.provider, model: created.model } });
     return created.sessionId;
   }
@@ -653,11 +728,21 @@ export class ComposerSessionController {
           );
           const maxCandidates = Math.max(...event.proposals.map((p) => p.candidates.length));
           const altText = maxCandidates > 1 ? ` · 후보 ${maxCandidates}안` : "";
+          // 칸 변경안이 아닌 제안(아웃라인 패치 등)은 칸 수로 세면 '0개'로 보인다 — 무엇이 몇 건 올라갔는지 그대로 쓴다.
+          const kinds = new Map<string, number>();
+          for (const p of event.proposals) {
+            const key = p.mode === "outline-patch" || p.outlinePatch ? "아웃라인 패치" : "칸 변경안";
+            kinds.set(key, (kinds.get(key) ?? 0) + 1);
+          }
+          const parts: string[] = [];
+          if (slotCount > 0) parts.push(`슬롯 ${slotCount}개`);
+          for (const [label, n] of kinds) if (label !== "칸 변경안") parts.push(`${label} ${n}건`);
+          if (parts.length === 0) parts.push(`변경안 ${event.proposals.length}건`);
           this.push({
             kind: "notice",
             id: nid("n"),
             level: "info",
-            text: `개편안 대기열(Staged)에 ${slotCount}개 슬롯 변경안${altText}을 올렸습니다 — 본문 diff 또는 검토 서랍에서 확인하고 승인하세요.`,
+            text: `개편안 대기열(Staged)에 ${parts.join(" · ")}${altText}을 올렸습니다 — 본문 diff 또는 검토 서랍에서 확인하고 승인하세요.`,
           });
           break;
         }
@@ -776,9 +861,25 @@ export class ComposerSessionController {
   }
 
   private finishStreamingItems(): void {
-    if (!this.state.items.some((i) => i.kind === "assistant" && i.streaming)) return;
+    const hasOpen = this.state.items.some(
+      (i) => (i.kind === "assistant" && i.streaming) || (i.kind === "tool_call" && i.status === "drafting")
+    );
+    if (!hasOpen) return;
     this.set({
-      items: this.state.items.map((i) => (i.kind === "assistant" && i.streaming ? { ...i, streaming: false } : i)),
+      items: this.state.items.map((i) => {
+        if (i.kind === "assistant" && i.streaming) return { ...i, streaming: false };
+        if (i.kind === "tool_call" && i.status === "drafting") {
+          return {
+            ...i,
+            status: "error",
+            summary: "작성 중단됨",
+            error:
+              i.error ??
+              `도구 호출(${i.name}) 작성 중 스트림이 종료되었거나 JSON 형식이 깨졌습니다${i.chars ? ` (${i.chars}자)` : ""}.`,
+          };
+        }
+        return i;
+      }),
     });
   }
 }

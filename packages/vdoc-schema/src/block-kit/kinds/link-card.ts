@@ -8,6 +8,7 @@ export const linkCardBlock = defineBlockKind<LinkCardBlockDef>({
   label: "링크 카드",
   category: "media",
   icon: "link",
+  outlineTag: "[cta]",
   slotIds: (b) => (b.slotId ? [b.slotId] : []),
   units: (b) => [
     ...(b.thumbnail ? [{ unitId: `${b.blockId}:thumb`, kind: "media" as const, label: "링크 카드 썸네일" }] : []),
@@ -37,6 +38,7 @@ export const linkCardBlock = defineBlockKind<LinkCardBlockDef>({
       thumbnail: { type: "string", description: "썸네일 (resource:<id> 또는 주소)" },
       layout: { type: "string", description: "썸네일 위치", enum: ["thumb-top", "thumb-left"] },
       width: { type: "string", description: "카드 폭 (예: 72%)" },
+      variant: { type: "string", description: "표현 변형 (카드 · 블로그 CTA)", enum: ["card", "cta"] },
     },
   },
 });

@@ -16,6 +16,7 @@ from dependency_injector import containers, providers
 from harness_kit import packs
 from harness_kit import patterns as layer_patterns
 
+from app.assets.use_cases import AssetAiService
 from app.assistant.use_cases import AssistantService
 from app.assistant.workspace import ResourceWorkspace
 from app.authoring.adapters import (
@@ -38,6 +39,7 @@ from app.authoring.use_cases import (
     StagedPhaseRunner,
     StagingQueueUseCase,
 )
+from app.bootstrap.outline_links import OutlineDocumentBridge, OutlineProjectBridge
 from app.bootstrap.project_links import ProjectDocLinks
 from app.catalog.adapters import (
     DocStructCatalogExtractorAdapter,
@@ -79,6 +81,14 @@ from app.llm.use_cases import (
     SetGoogleApiKeyUseCase,
     UpdateRuntimePolicyUseCase,
 )
+from app.outline.adapters import LocalWorkingOutlineRepository
+from app.outline.use_cases import (
+    ApplyWorkingCommandsUseCase,
+    CommitOutlineToDocumentsUseCase,
+    CompilePreviewUseCase,
+    GetWorkingOutlineUseCase,
+    SaveWorkingOutlineUseCase,
+)
 from app.projects.adapters import LocalVProjectRepository
 from app.projects.use_cases import (
     ApplyOutlineCommandUseCase,
@@ -107,11 +117,14 @@ from app.resource.index.adapters import (
     FsDeckFiles,
     LocalDeckRegistry,
     LocalJobStore,
+    VaultDeckFiles,
+    VaultMirroringRegistry,
 )
 from app.resource.index.use_cases import (
     IndexJobRunner,
     KnowledgeDeckService,
     KnowledgeToolbox,
+    VaultDeckService,
 )
 from app.resource.ledger.adapters import (
     FileDirectoryProvider,
@@ -119,6 +132,21 @@ from app.resource.ledger.adapters import (
     WebArticleProvider,
 )
 from app.resource.ledger.use_cases import ResourceLedgerService
+from app.vault.adapters import LocalVaultRepository
+from app.vault.use_cases import VaultService
+
+
+def _make_asset_one_shot(sandbox: Path):
+    sandbox.mkdir(parents=True, exist_ok=True)
+    return partial(run_agy_print, cwd=sandbox)
+
+
+def _deck_vault_sources(registry):  # noqa: ANN001, ANN202
+    """덱 id → 원본의 볼트 상대 경로 (볼트 덱이 아니면 빈 목록)."""
+    def lookup(deck_id: str) -> list[str]:
+        deck = registry.find_deck(deck_id)
+        return list(deck.source_vault_paths) if deck is not None and deck.in_vault else []
+    return lookup
 
 
 def _card_enricher_factory(settings: Settings, policy: RuntimeExecutionPolicy, sandbox: Path):
@@ -160,13 +188,7 @@ class Container(containers.DeclarativeContainer):
     credentials = providers.Singleton(OsCredentialStore)
     cancellation_registry = providers.Singleton(CancellationRegistry)
 
-    # --- 1. LLM 게이트웨이: AI 설정 화면 ---
-    get_runtime_dashboard = providers.Factory(
-        GetRuntimeDashboardUseCase,
-        policy=runtime_policy,
-        credentials=credentials,
-        model_options=providers.Object(llm_catalog.SETTINGS_OPTIONS),
-    )
+    # --- 1. LLM 게이트웨이: AI 설정 화면 (get_runtime_dashboard 는 assistant_engines 선언 직후 조립) ---
     update_runtime_policy = providers.Factory(UpdateRuntimePolicyUseCase, policy=runtime_policy)
     set_google_api_key = providers.Factory(SetGoogleApiKeyUseCase, credentials=credentials)
     delete_google_api_key = providers.Factory(DeleteGoogleApiKeyUseCase, credentials=credentials)
@@ -293,6 +315,43 @@ class Container(containers.DeclarativeContainer):
     save_project = providers.Factory(SaveProjectUseCase, repository=project_repository)
     get_project_outline_tree = providers.Factory(GetProjectOutlineTreeUseCase, repository=project_repository)
     apply_outline_command = providers.Factory(ApplyOutlineCommandUseCase, repository=project_repository)
+
+    # --- 4-1. outline 도메인 (`data/knowledge/outline`) ---
+    outline_repository = providers.Singleton(
+        LocalWorkingOutlineRepository,
+        root_dir=providers.Callable(lambda st: st.knowledge_of("outline"), storage),
+    )
+    outline_project_bridge = providers.Factory(OutlineProjectBridge, projects=project_repository)
+    outline_document_bridge = providers.Factory(OutlineDocumentBridge, documents=document_repository)
+    get_working_outline = providers.Factory(
+        GetWorkingOutlineUseCase,
+        repository=outline_repository,
+        projects=outline_project_bridge,
+        documents=outline_document_bridge,
+    )
+    save_working_outline = providers.Factory(
+        SaveWorkingOutlineUseCase,
+        repository=outline_repository,
+        projects=outline_project_bridge,
+    )
+    apply_working_commands = providers.Factory(
+        ApplyWorkingCommandsUseCase,
+        repository=outline_repository,
+        projects=outline_project_bridge,
+        documents=outline_document_bridge,
+    )
+    compile_outline_preview = providers.Factory(
+        CompilePreviewUseCase,
+        repository=outline_repository,
+        projects=outline_project_bridge,
+        documents=outline_document_bridge,
+    )
+    commit_outline_to_documents = providers.Factory(
+        CommitOutlineToDocumentsUseCase,
+        repository=outline_repository,
+        projects=outline_project_bridge,
+        documents=outline_document_bridge,
+    )
     # 문서 생애(만들기 · 이름 · 복제 · 삭제) — 프로젝트 docIds 연결을 함께 한다
     document_lifecycle = providers.Factory(
         DocumentLifecycleUseCase,
@@ -300,13 +359,33 @@ class Container(containers.DeclarativeContainer):
         projects=providers.Factory(ProjectDocLinks, repository=project_repository),
     )
 
+    # --- 10. vault 도메인 (로컬 파일시스템 Vault · 기본 데이터 위치: `apps/playground/data/`) ---
+    # assistant 작업대 · 볼트 지식 덱이 볼트 경로를 풀어야 해서 둘보다 먼저 둔다.
+    vault_repository = providers.Singleton(
+        LocalVaultRepository,
+        vault_home_dir=providers.Callable(lambda s: s.vault_home_dir, settings),
+        denied_roots=providers.Callable(
+            lambda st: (st.knowledge, st.state, st.cache),
+            storage,
+        ),
+    )
+    vault_service = providers.Singleton(VaultService, repo=vault_repository)
+
     # --- 7. Resource: 자동 색인 지식 덱 (`data/knowledge/decks` · `data/knowledge/jobs`) ---
-    knowledge_files = providers.Singleton(FsDeckFiles, root=providers.Callable(lambda st: st.knowledge_of("decks"), storage))
-    knowledge_registry = providers.Singleton(
+    # 볼트 덱(playground v2)은 볼트 안의 `<dir>/<이름>.kdeck/build`, 그 밖(studio v1)은 서버 폴더
+    knowledge_server_files = providers.Singleton(FsDeckFiles, root=providers.Callable(lambda st: st.knowledge_of("decks"), storage))
+    knowledge_list = providers.Singleton(
         LocalDeckRegistry,
         root=providers.Callable(lambda st: st.knowledge_of("decks"), storage),
         legacy_projects_dir=providers.Callable(lambda st: st.state / "projects", storage),
     )
+    knowledge_files = providers.Singleton(
+        VaultDeckFiles,
+        fallback=knowledge_server_files,
+        registry=knowledge_list,
+        vault_roots=providers.Callable(lambda repo: (lambda vid: repo.get_vault_summary(vid).rootPath), vault_repository),
+    )
+    knowledge_registry = providers.Singleton(VaultMirroringRegistry, inner=knowledge_list, files=knowledge_files)
     knowledge_job_store = providers.Singleton(LocalJobStore, root=providers.Callable(lambda st: st.knowledge_of("jobs"), storage))
     knowledge_cache = providers.Singleton(
         FileEnrichmentCache, root=providers.Callable(lambda st: st.cache_of("knowledge") / "enrich", storage)
@@ -325,11 +404,16 @@ class Container(containers.DeclarativeContainer):
         llm_concurrency=providers.Callable(lambda s: s.knowledge_llm_concurrency, settings),
     )
     knowledge_decks = providers.Singleton(KnowledgeDeckService, registry=knowledge_registry, files=knowledge_files)
+    knowledge_vault_decks = providers.Singleton(
+        VaultDeckService, registry=knowledge_registry, folders=knowledge_files, jobs=knowledge_jobs
+    )
     knowledge_toolbox = providers.Singleton(
         KnowledgeToolbox,
         files=knowledge_files,
+        vault_sources=providers.Callable(_deck_vault_sources, knowledge_list),
         skill_dir=providers.Callable(lambda: packs.path("resource:index/skills/knowledge_deck_reader")),
     )
+
 
     # --- 8. assistant 도메인 (AI Composer · 인라인 AI 공용 실행 계층) ---
     # 리소스 작업 공간: RM 에서 체크한 자료를 agy 에 읽기 전용으로 마운트한다 (훅 · vibefs MCP 는 샌드박스 `.agents/`)
@@ -341,6 +425,8 @@ class Container(containers.DeclarativeContainer):
         transport=providers.Callable(lambda s: s.agy_transport, settings),
         documents_root=providers.Callable(lambda st: st.knowledge_of("documents"), storage),
         references_root=providers.Callable(lambda st: st.knowledge_of("references") / "items", storage),
+        # playground v2: 작업대 문서 = 볼트 파일 (볼트 id → 루트 경로)
+        vault_roots=providers.Callable(lambda repo: (lambda vid: repo.get_vault_summary(vid).rootPath), vault_repository),
     )
     assistant_engines = providers.Singleton(
         AssistantEngineProvider,
@@ -353,6 +439,20 @@ class Container(containers.DeclarativeContainer):
         default_thought_level=providers.Callable(lambda s: s.assistant_thought_level, settings),
         mcp_server_spec_provider=providers.Callable(lambda ws: ws.mcp_server_spec, resource_workspace),
         roots_provider=providers.Callable(lambda ws: ws.roots_for, resource_workspace),
+    )
+    get_runtime_dashboard = providers.Factory(
+        GetRuntimeDashboardUseCase,
+        policy=runtime_policy,
+        credentials=credentials,
+        model_options=providers.Object(llm_catalog.SETTINGS_OPTIONS),
+        agy_models_provider=providers.Callable(
+            lambda eng: (
+                lambda refresh=False: (
+                    eng.refresh_models() if refresh else eng.available_models(CLI_PROVIDER)
+                )
+            ),
+            assistant_engines,
+        ),
     )
     assistant_service = providers.Singleton(
         AssistantService,
@@ -389,5 +489,16 @@ class Container(containers.DeclarativeContainer):
         layout_extractor=providers.Singleton(FidelityWebLayoutExtractor),
         analyzer=providers.Singleton(
             MeasuredLayerAnalyzer, measure=layer_patterns.measure, by_layer=layer_patterns.by_layer, layout=layer_patterns.measure_layout
+        ),
+    )
+
+    # --- 11. assets 도메인 (AI-Native 구조 에셋 파싱 · 뉘앙스 적용 프리뷰) ---
+    asset_ai_service = providers.Singleton(
+        AssetAiService,
+        policy=runtime_policy,
+        external_llm_enabled=providers.Callable(lambda s: s.external_llm_enabled, settings),
+        one_shot=providers.Callable(
+            lambda st: _make_asset_one_shot(st.state / "assets" / "sandbox"),
+            storage,
         ),
     )

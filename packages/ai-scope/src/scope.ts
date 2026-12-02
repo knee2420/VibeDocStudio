@@ -1,3 +1,4 @@
+// AI 작업 범위 규칙 — studio · playground 가 함께 쓴다 (규칙은 studio 동작이 명세).
 import { findBlock, getBlockSlotIds, type VDocDocument } from "@vibe/vdoc-schema";
 
 /**
@@ -222,4 +223,144 @@ export function scopeHidesSlot(doc: VDocDocument, scope: ResolvedScope | null, s
 
 export function scopeHidesBlock(doc: VDocDocument, scope: ResolvedScope | null, blockId: string): boolean {
   return !!scope && scope.mode === "document" && !scopeAllowsBlock(doc, scope, blockId);
+}
+
+// --- 아웃라인(`.outline`) 작업 범위 & 서브트리 지문 --------------------------------------------
+
+export type OutlineScopeMode = "selection" | "subtree" | "document";
+
+export interface OutlineNodeLike {
+  readonly id: string;
+  readonly text: string;
+  readonly note?: string;
+  readonly isCompleted?: boolean;
+  readonly nodeType?: string;
+  readonly file?: { readonly target: string; readonly options?: Record<string, unknown> };
+  readonly children: readonly OutlineNodeLike[];
+}
+
+export interface OutlineScopeSetting {
+  readonly mode: OutlineScopeMode;
+  readonly fixed: boolean;
+  readonly rootNodeIds: readonly string[];
+}
+
+export const DEFAULT_OUTLINE_SCOPE: OutlineScopeSetting = {
+  mode: "document",
+  fixed: false,
+  rootNodeIds: [],
+};
+
+export interface ResolvedOutlineScope {
+  readonly path: string;
+  readonly mode: OutlineScopeMode | "off";
+  readonly label: string;
+  /** null = 제한 없음(아웃라인 전체), Set = 허용된 nodeId 집합(지정 루트 + 모든 후손) */
+  readonly allowedNodeIds: Set<string> | null;
+  readonly rootNodeIds: readonly string[];
+  readonly oneOff: boolean;
+}
+
+function walkOutlineNodes(nodes: readonly OutlineNodeLike[], visit: (node: OutlineNodeLike) => void): void {
+  for (const n of nodes) {
+    visit(n);
+    if (n.children.length > 0) walkOutlineNodes(n.children, visit);
+  }
+}
+
+export function findOutlineNodeById<T extends OutlineNodeLike>(roots: readonly T[], nodeId: string): T | null {
+  for (const n of roots) {
+    if (n.id === nodeId) return n;
+    const hit = findOutlineNodeById(n.children as readonly T[], nodeId);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/** 지정된 루트 nodeId 들과 그 하위 모든 후손 nodeId 집합을 수집한다. */
+export function collectOutlineSubtreeIds(roots: readonly OutlineNodeLike[], rootIds: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const rid of rootIds) {
+    const start = findOutlineNodeById(roots, rid);
+    if (!start) continue;
+    walkOutlineNodes([start], (n) => out.add(n.id));
+  }
+  return out;
+}
+
+export function resolveOutlineScope(
+  path: string,
+  roots: readonly OutlineNodeLike[],
+  setting: OutlineScopeSetting,
+  live: { readonly selectedNodeIds?: readonly string[]; readonly activeRootId?: string | null } = {},
+  scopeOn = true
+): ResolvedOutlineScope {
+  if (!scopeOn) {
+    return { path, mode: "off", label: "문서 끔", allowedNodeIds: new Set(), rootNodeIds: [], oneOff: false };
+  }
+  if (setting.mode === "document") {
+    return { path, mode: "document", label: "아웃라인 전체", allowedNodeIds: null, rootNodeIds: [], oneOff: false };
+  }
+  const picked = setting.fixed
+    ? [...setting.rootNodeIds]
+    : setting.mode === "subtree"
+      ? (live.activeRootId ? [live.activeRootId] : [...(live.selectedNodeIds ?? []).slice(0, 1)])
+      : [...(live.selectedNodeIds ?? [])];
+  const valid = picked.filter((id) => Boolean(findOutlineNodeById(roots, id)));
+  if (valid.length === 0) {
+    return { path, mode: "document", label: "아웃라인 전체", allowedNodeIds: null, rootNodeIds: [], oneOff: false };
+  }
+  const allowed = collectOutlineSubtreeIds(roots, valid);
+  const firstText = (findOutlineNodeById(roots, valid[0])?.text ?? valid[0]).trim().slice(0, 20) || valid[0];
+  const prefix = setting.mode === "subtree" ? "서브트리" : "선택 불릿";
+  return {
+    path,
+    mode: setting.mode,
+    label: valid.length > 1 ? `${prefix} · ${firstText} 외 ${valid.length - 1}` : `${prefix} · ${firstText}`,
+    allowedNodeIds: allowed,
+    rootNodeIds: valid,
+    oneOff: false,
+  };
+}
+
+export function outlineScopeAllowsNode(scope: ResolvedOutlineScope | null, nodeId: string): boolean {
+  if (!scope) return true;
+  if (scope.mode === "off") return false;
+  if (scope.allowedNodeIds === null) return true;
+  return scope.allowedNodeIds.has(nodeId);
+}
+
+function serializeSubtreeCanonical(node: OutlineNodeLike): string {
+  const file = node.file ? `${node.file.target}|${JSON.stringify(node.file.options ?? {})}` : "";
+  const children = node.children.map(serializeSubtreeCanonical).join(",");
+  return `${node.id}|${node.text}|${node.note ?? ""}|${node.isCompleted ? 1 : 0}|${node.nodeType ?? ""}|${file}|[${children}]`;
+}
+
+function fnv1aHex(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + (i & 0xff);
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return ((h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0"));
+}
+
+/**
+ * 대상 서브트리(들)의 결정적 지문(`baseHash`)을 계산한다.
+ * 파일 전체가 아닌 대상 서브트리만 해싱하므로, 다른 섹션을 편집해도 이 변경안은 stale 되지 않는다.
+ */
+export function computeOutlineSubtreeHash(roots: readonly OutlineNodeLike[], targetNodeIds: readonly string[]): string {
+  const uniq = [...new Set(targetNodeIds.filter(Boolean))].sort();
+  if (uniq.length === 0) {
+    return fnv1aHex(roots.map(serializeSubtreeCanonical).join(";"));
+  }
+  const parts = uniq.map((id) => {
+    const node = findOutlineNodeById(roots, id);
+    return node ? serializeSubtreeCanonical(node) : `${id}:<missing>`;
+  });
+  return fnv1aHex(parts.join(";"));
 }

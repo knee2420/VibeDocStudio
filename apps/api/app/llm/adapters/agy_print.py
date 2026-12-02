@@ -20,6 +20,33 @@ from ..models import OneShotResult
 
 logger = logging.getLogger(__name__)
 
+_EFFORT_SUFFIXES = ("-xhigh", "-high", "-medium", "-low")
+_EFFORT_SWAP_BASES = frozenset({
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-4-carbon",
+    "gemini-4-argon",
+    "gemini-3.8-flash",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+})
+
+
+def resolve_model_and_effort(model: str, effort: Optional[str]) -> tuple[str, Optional[str]]:
+    """agy CLI 는 모델 ID에 `-low/-medium/-high/-xhigh` 가 이미 들어 있으면 `--effort` 와 충돌한다.
+    지원 패밀리면 접미사를 원하는 effort 로 치환하고, 그렇지 않으면 `--effort` 를 생략한다.
+    """
+    if not effort:
+        return model, None
+    lower = model.lower()
+    for suffix in _EFFORT_SUFFIXES:
+        if lower.endswith(suffix):
+            base = model[: -len(suffix)]
+            if base.lower() in _EFFORT_SWAP_BASES:
+                return f"{base}-{effort}", None
+            return model, None
+    return model, effort
+
 
 def _envelope(stdout: str) -> Optional[dict[str, Any]]:
     found = None
@@ -59,9 +86,10 @@ def run_agy_print(
     try:
         prompt_file = tmp / "prompt.txt"
         prompt_file.write_text(prompt, encoding="utf-8")
-        cmd = [executable, "--dangerously-skip-permissions", "--disable-slash-commands", "--output-format", "json", "--model", model]
-        if effort:
-            cmd += ["--effort", effort]
+        resolved_model, resolved_effort = resolve_model_and_effort(model, effort)
+        cmd = [executable, "--dangerously-skip-permissions", "--disable-slash-commands", "--output-format", "json", "--model", resolved_model]
+        if resolved_effort:
+            cmd += ["--effort", resolved_effort]
         if schema is not None:
             schema_file = tmp / "schema.json"
             schema_file.write_text(json.dumps(schema, ensure_ascii=False), encoding="utf-8")
@@ -136,23 +164,62 @@ def run_agy_print(
 
 
 def parse_json_text(text: str) -> Any:
-    """모델이 코드펜스 · 머리말을 붙여도 첫 JSON 객체를 꺼낸다."""
+    """모델이 코드펜스 · 머리말을 붙여도 첫 JSON 객체를 꺼낸다. 잘린 JSON 배열에서는 완성된 객체만 회수한다."""
     if not text:
         return None
     body = text.strip()
     if body.startswith("```"):
         body = body.split("\n", 1)[1] if "\n" in body else ""
-        body = body.rsplit("```", 1)[0]
+        body = body.rsplit("```", 1)[0].strip()
     try:
         return json.loads(body)
     except ValueError:
         pass
-    # 머리말 · 꼬리말이 붙은 경우: 바깥 괄호 쌍(객체 또는 배열)을 찾아 다시 읽는다
-    for open_ch, close_ch in (("[", "]"), ("{", "}")):
-        start, end = body.find(open_ch), body.rfind(close_ch)
-        if start >= 0 and end > start:
+
+    # 바깥쪽 첫 등장 괄호 순서대로 파싱 시도 (`{"cards": [...]}` 가 `[...]` 보다 먼저 나오면 객체 우선)
+    pairs = sorted(
+        (("{", "}", body.find("{")), ("[", "]", body.find("["))),
+        key=lambda x: x[2] if x[2] >= 0 else 10**9,
+    )
+    for open_ch, close_ch, start in pairs:
+        if start < 0:
+            continue
+        end = body.rfind(close_ch)
+        if end > start:
             try:
                 return json.loads(body[start:end + 1])
             except ValueError:
                 continue
+
+    # 출력이 토큰 한도로 중간에 잘린 경우: 완성된 `{"segmentId": ...}` 카드 객체만 부분 회수
+    recovered = recover_partial_json_objects(body, required_key="segmentId")
+    if recovered:
+        return {"cards": recovered}
     return None
+
+
+def recover_partial_json_objects(text: str, *, required_key: str = "segmentId") -> list[dict[str, Any]]:
+    """잘린 JSON 문자열 안에서 문법적으로 완결된 JSON 객체들만 `raw_decode` 로 회수한다."""
+    decoder = json.JSONDecoder()
+    out: list[dict[str, Any]] = []
+    idx = 0
+    n = len(text)
+    marker = f'"{required_key}"'
+    while idx < n:
+        hit = text.find(marker, idx)
+        if hit < 0:
+            break
+        brace = text.rfind("{", idx, hit)
+        if brace < 0:
+            idx = hit + len(marker)
+            continue
+        try:
+            obj, end = decoder.raw_decode(text, brace)
+            if isinstance(obj, dict) and required_key in obj:
+                out.append(obj)
+                idx = end
+                continue
+        except ValueError:
+            pass
+        idx = hit + len(marker)
+    return out

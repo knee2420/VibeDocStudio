@@ -48,9 +48,11 @@ forbidden_modules = [
     "app.catalog",
     "app.documents",
     "app.form_scaffold",
+    "app.outline",
     "app.projects",
     "app.reference",
     "app.resource",
+    "app.vault",
     "app.llm",
 ]
 
@@ -66,9 +68,11 @@ forbidden_modules = [
     "app.catalog",
     "app.documents",
     "app.form_scaffold",
+    "app.outline",
     "app.projects",
     "app.reference",
     "app.resource",
+    "app.vault",
 ]
 
 [[tool.importlinter.contracts]]
@@ -82,6 +86,7 @@ source_modules = [
     "app.catalog.use_cases",
     "app.documents.use_cases",
     "app.form_scaffold.use_cases",
+    "app.outline.use_cases",
     "app.projects.use_cases",
     "app.reference.use_cases",
     "app.resource.backdata.use_cases",
@@ -104,9 +109,11 @@ forbidden_modules = [
     "app.catalog",
     "app.documents",
     "app.form_scaffold",
+    "app.outline",
     "app.projects",
     "app.reference",
     "app.resource",
+    "app.vault",
     "app.core",
     "app.llm",
     "app.bootstrap",
@@ -147,9 +154,11 @@ forbidden_modules = [
     "app.catalog",
     "app.documents",
     "app.form_scaffold",
+    "app.outline",
     "app.projects",
     "app.reference",
     "app.resource",
+    "app.vault",
 ]
 
 [[tool.importlinter.contracts]]
@@ -163,9 +172,11 @@ forbidden_modules = [
     "app.catalog",
     "app.documents",
     "app.form_scaffold",
+    "app.outline",
     "app.projects",
     "app.reference",
     "app.resource",
+    "app.vault",
 ]
 
 [[tool.importlinter.contracts]]
@@ -179,9 +190,11 @@ forbidden_modules = [
     "app.authoring",
     "app.documents",
     "app.form_scaffold",
+    "app.outline",
     "app.projects",
     "app.reference",
     "app.resource",
+    "app.vault",
 ]
 
 [[tool.importlinter.contracts]]
@@ -195,9 +208,11 @@ forbidden_modules = [
     "app.authoring",
     "app.catalog",
     "app.form_scaffold",
+    "app.outline",
     "app.projects",
     "app.reference",
     "app.resource",
+    "app.vault",
 ]
 
 [[tool.importlinter.contracts]]
@@ -211,9 +226,11 @@ forbidden_modules = [
     "app.authoring",
     "app.catalog",
     "app.documents",
+    "app.outline",
     "app.projects",
     "app.reference",
     "app.resource",
+    "app.vault",
 ]
 
 [[tool.importlinter.contracts]]
@@ -228,8 +245,28 @@ forbidden_modules = [
     "app.catalog",
     "app.documents",
     "app.form_scaffold",
+    "app.outline",
     "app.reference",
     "app.resource",
+    "app.vault",
+]
+
+[[tool.importlinter.contracts]]
+name = "outline must not depend on other domains"
+type = "forbidden"
+source_modules = [
+    "app.outline",
+]
+forbidden_modules = [
+    "app.assistant",
+    "app.authoring",
+    "app.catalog",
+    "app.documents",
+    "app.form_scaffold",
+    "app.projects",
+    "app.reference",
+    "app.resource",
+    "app.vault",
 ]
 
 [[tool.importlinter.contracts]]
@@ -244,8 +281,10 @@ forbidden_modules = [
     "app.catalog",
     "app.documents",
     "app.form_scaffold",
+    "app.outline",
     "app.projects",
     "app.resource",
+    "app.vault",
 ]
 
 [[tool.importlinter.contracts]]
@@ -260,8 +299,28 @@ forbidden_modules = [
     "app.catalog",
     "app.documents",
     "app.form_scaffold",
+    "app.outline",
     "app.projects",
     "app.reference",
+    "app.vault",
+]
+
+[[tool.importlinter.contracts]]
+name = "vault must not depend on other domains"
+type = "forbidden"
+source_modules = [
+    "app.vault",
+]
+forbidden_modules = [
+    "app.assistant",
+    "app.authoring",
+    "app.catalog",
+    "app.documents",
+    "app.form_scaffold",
+    "app.outline",
+    "app.projects",
+    "app.reference",
+    "app.resource",
 ]
 
 [[tool.importlinter.contracts]]

@@ -33,6 +33,24 @@ class DeckFiles(Protocol):
     def remove(self, deck_id: str) -> None: ...
 
 
+class VaultDeckFolders(Protocol):
+    """볼트 안의 덱 폴더(`<dir>/<이름>.kdeck/`) — 위치 풀기 · 연결 정보(`kdeck.json`) · 볼트 스캔."""
+
+    def vault_root(self, vault_id: str) -> Optional[Path]: ...
+
+    def folder(self, deck_id: str) -> Optional[Path]: ...
+
+    def remember(self, deck: KnowledgeDeck) -> None: ...
+
+    def remove(self, deck_id: str) -> None: ...
+
+    def write_link(self, deck: KnowledgeDeck) -> None: ...
+
+    def scan(self, vault_id: str) -> list[tuple[str, dict[str, Any]]]:
+        """볼트 안의 덱 폴더 전부 → [(덱 폴더 볼트 상대 경로, kdeck.json 본문)]."""
+        ...
+
+
 class JobStore(Protocol):
     def save(self, job: IndexJob) -> None: ...
 
@@ -58,4 +76,5 @@ __all__ = [
     "EnricherFactory",
     "EnrichmentCache",
     "JobStore",
+    "VaultDeckFolders",
 ]

@@ -13,6 +13,7 @@ __pycache__/
 .pytest-tmp/
 *.pytest-tmp/
 .ruff_cache/
+.import_linter_cache/
 
 # Build & Turbo
 dist/
@@ -35,9 +36,13 @@ _dissections/**/*.bundle.js
 .DS_Store
 Thumbs.db
 
-# Runtime State & Logs
+# Runtime State, Cache & Logs
 apps/api/state/
 apps/api/data/
+apps/api/cache/
+apps/playground/data/
+apps/playground/cache/
+/cache/
 
 data/
 packages/docstruct-engine/eval/paths.local.json

@@ -6,6 +6,7 @@ from .local_store import (
     LocalDeckRegistry,
     LocalJobStore,
 )
+from .vault_store import VaultDeckFiles, VaultMirroringRegistry
 
 __all__ = [
     "AgyCardEnricher",
@@ -13,4 +14,6 @@ __all__ = [
     "FsDeckFiles",
     "LocalDeckRegistry",
     "LocalJobStore",
+    "VaultDeckFiles",
+    "VaultMirroringRegistry",
 ]

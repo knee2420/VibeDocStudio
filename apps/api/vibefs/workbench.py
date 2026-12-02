@@ -358,6 +358,31 @@ class Workbench:
     revisions: list[dict[str, Any]]
     selection: list[str]
     project_docs: list[dict[str, Any]] = field(default_factory=list)
+    #: 사용자가 지금 보고 있는 리소스 뷰어 {path, kind, activePage, totalPages} — 없으면 None
+    viewer: Optional[dict[str, Any]] = None
+    #: 그 뷰어 위에 찍힌 마크 (사용자 · AI)
+    marks: list[dict[str, Any]] = field(default_factory=list)
+
+    def viewer_line(self) -> str:
+        """"지금 보는 화면" 한 덩어리 — 매 턴 붙인다 (페이지 · 마크는 자주 바뀐다)."""
+        v = self.viewer
+        if not v:
+            return ""
+        page = v.get("activePage")
+        total = v.get("totalPages")
+        where = f" · p.{page}" + (f"/{total}" if total else "") if page else ""
+        rows = [f"👁 사용자가 보고 있는 화면: {v.get('path')} ({v.get('kind') or 'file'}{where})"]
+        for m in self.marks[:12]:
+            who = "AI" if m.get("author") == "ai" else "사용자"
+            box = m.get("bbox")
+            loc = (f"p.{m['page']} " if m.get("page") else "") + (f"#bbox({','.join(str(x) for x in box)})" if box else "")
+            quote = f" “{m['quoteText'][:80]}”" if m.get("quoteText") else ""
+            note = f" — {m['note'][:80]}" if m.get("note") else ""
+            rows.append(f"   마크 {m.get('index') or '?'} [{who}] {m.get('label') or ''} {loc}{quote}{note}")
+        if len(self.marks) > 12:
+            rows.append(f"   … 마크 {len(self.marks) - 12}개 더")
+        rows.append("   (\"이 페이지\" · \"내가 표시한 곳\" · \"N번 마크\" 는 위 화면 기준으로 푼다)")
+        return "\n".join(rows)
 
     @classmethod
     def from_state(cls, state: Optional[dict[str, Any]]) -> "Workbench":
@@ -392,8 +417,11 @@ class Workbench:
                             continue
             except OSError:
                 pass
+        viewer = state.get("activeResourceViewer")
         return cls(doc, dict(state.get("scope") or {}), refs, revisions, list(state.get("selection") or []),
-                   list(state.get("projectDocs") or []))
+                   list(state.get("projectDocs") or []),
+                   viewer=dict(viewer) if isinstance(viewer, dict) and viewer.get("path") else None,
+                   marks=[dict(m) for m in state.get("resourceMarks") or [] if isinstance(m, dict)])
 
     # --- 범위 ---------------------------------------------------------------------------------
 
@@ -462,6 +490,8 @@ class Workbench:
         else:
             rows.append("📖 레퍼런스: 없음")
         rows.append(f"📦 리소스(사실 근거): {resource_line or '마운트 없음'}")
+        if self.viewer:
+            rows.append(self.viewer_line())
         if self.doc is not None:
             originals = sum(1 for sid in self.doc.order if (self.doc.slots.get(sid) or {}).get("originalContent"))
             rows.append(f"🕘 이력: 개정 {len(self.revisions)}건 · 원본이 남은 칸 {originals}개 (wb_history · orig:<slotId>)")

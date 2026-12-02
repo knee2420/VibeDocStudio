@@ -14,9 +14,9 @@ from harness_kit import packs
 
 from .contracts import CARD_RULES_VERSION, Segment
 
-MAX_BATCH_CHARS = 14000
-MAX_BATCH_SEGMENTS = 8
-SEGMENT_CHAR_LIMIT = 3600
+MAX_BATCH_CHARS = 7000
+MAX_BATCH_SEGMENTS = 4
+SEGMENT_CHAR_LIMIT = 2800
 
 
 class CardEnricher(Protocol):

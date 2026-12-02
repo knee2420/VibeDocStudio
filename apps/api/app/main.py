@@ -16,6 +16,7 @@ from agent_core.react import RunLogContextFilter
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.assets import router as assets_router_module
 from app.assistant import router as assistant_router_module
 from app.authoring import harness_router as harness_router_module
 from app.authoring import router as authoring_router_module
@@ -32,11 +33,14 @@ from app.core.config import Settings, get_settings
 from app.documents import router as documents_router_module
 from app.form_scaffold import router as form_scaffold_router_module
 from app.llm import router as llm_router_module
+from app.outline import router as outline_router_module
 from app.projects import router as projects_router_module
 from app.reference import router as reference_router_module
 from app.resource.backdata import router as backdata_router_module
 from app.resource.index import router as knowledge_router_module
 from app.resource.ledger import router as resource_ledger_router_module
+from app.resource.webclip import router as webclip_router_module
+from app.vault import router as vault_router_module
 
 #: (라우터 모듈, URL 접두사, 태그). 도메인을 추가하면 여기 한 줄만 늘린다.
 _DOMAIN_ROUTERS = (
@@ -46,13 +50,17 @@ _DOMAIN_ROUTERS = (
     (backdata_router_module, "/api/backdata", "resource.backdata"),
     (authoring_router_module, "/api/ai", "authoring"),
     (projects_router_module, "/api/projects", "projects"),
+    (outline_router_module, "/api/projects", "outline"),
     (staging_router_module, "/api/projects", "authoring.staging"),
     (resource_ledger_router_module, "/api/resources", "resource.ledger"),
     (knowledge_router_module, "/api/knowledge", "resource.index"),
+    (webclip_router_module, "/api/webclips", "resource.webclip"),
     (llm_router_module, "/api", "llm"),
     (assistant_router_module, "/api/assistant", "assistant"),
     (harness_router_module, "/api/assistant", "authoring.harness"),
     (reference_router_module, "/api/reference", "reference"),
+    (vault_router_module, "/api/vaults", "vault"),
+    (assets_router_module, "/api/assets", "assets"),
 )
 
 
@@ -104,6 +112,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         container.knowledge_jobs().start()  # 서버가 꺼지기 전에 돌던 색인 작업을 이어서 돌린다
         container.scaffold_jobs().start()  # 중단된 비동기 PDF 스캐폴딩 작업을 이어서 돌린다
         yield
+        container.vault_service().shutdown()
         container.scaffold_jobs().shutdown()
         container.knowledge_jobs().shutdown()
         # agy 상주 프로세스(Composer 세션 · 예열 풀)는 API 와 함께 내려간다.

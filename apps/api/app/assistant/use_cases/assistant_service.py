@@ -7,14 +7,17 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
+import mimetypes
 import os
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Generator, Iterator, Optional
 
 from harness_kit import packs
@@ -22,6 +25,7 @@ from harness_kit import packs
 from app.llm.models import EngineChoice
 from app.llm.policy import RuntimeExecutionPolicy
 from app.llm.ports import ConversationEngine, EngineProvider
+from vibefs.fs_tools import FsJournal, VaultFsTools, to_public_batch_summary
 from vibefs.mapper import find_clusters, partition, target_entries
 from vibefs.workbench import Workbench
 
@@ -60,6 +64,12 @@ MAX_TOOL_ROUNDS = int(packs.data("core:settings.json")["maxToolRounds"])
 #: "전체를 확인" 요청인데 덜 읽고 끝냈을 때, 이어 읽게 하는 횟수 상한
 MAX_COVERAGE_NUDGES = int(packs.data("resource:coverage.json")["maxCoverageNudges"])
 SESSION_IDLE_SECONDS = 30 * 60
+#: 기준점 세션(retain)은 사용자가 완료할 때 닫는다 — 하루 넘게 손대지 않으면 그때 정리한다
+RETAINED_IDLE_SECONDS = 24 * 60 * 60
+#: 동시에 모델 턴을 돌리는 세션 수 상한 (agy 프로세스 · 기계 부하) — 프론트 스케줄러와 같은 값 (하네스 core 팩)
+MAX_CONCURRENT_RUNS = max(1, int((packs.data("core:settings.json").get("sessions") or {}).get("maxConcurrentRuns", 3)))
+#: 실행 슬롯을 기다리며 중단 요청을 확인하는 간격 (초)
+RUN_SLOT_POLL_SECONDS = 0.5
 #: 이 시간 동안 쓰지 않은 세션은 agy 프로세스(개당 170MB 이상)만 내린다. 대화는 다음 턴에
 #: `--conversation <id>` 로 다시 잇는다 (기동 약 5초).
 PROCESS_IDLE_SECONDS = 10 * 60
@@ -77,6 +87,8 @@ class _Session:
     last_used: float = field(default_factory=time.monotonic)
     tools_hash: Optional[str] = None
     tool_risks: dict[str, str] = field(default_factory=dict)
+    # 내장 도구로 잘못 불린 워크스페이스 도구를 정식 호출로 옮긴 엔진 호출 id (한 번만 옮긴다)
+    rerouted_calls: set[str] = field(default_factory=set)
     pending_calls: dict[str, ToolCall] = field(default_factory=dict)
     tool_rounds: int = 0
     mode: str = "agent"
@@ -109,6 +121,9 @@ class _Session:
     emitted_proposal_ids: set[str] = field(default_factory=set)
     cancel: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    #: 기준점 세션 — 유휴 정리에서 닫지 않는다 (엔진 프로세스만 내린다)
+    retained: bool = False
+    label: str = ""
 
 
 def _deck_marks(content: Optional[str]) -> dict[str, str]:
@@ -169,6 +184,8 @@ class AssistantService:
         self._workspace = workspace
         self._sessions: dict[str, _Session] = {}
         self._lock = threading.Lock()
+        #: 모델 턴 실행 슬롯 — 넘치면 `queued` 상태를 알리고 기다린다 (중단하면 바로 끝난다)
+        self._run_slots = threading.BoundedSemaphore(MAX_CONCURRENT_RUNS)
 
     # --- 엔진 선택 ---------------------------------------------------------------
 
@@ -180,9 +197,13 @@ class AssistantService:
         snap = self._policy.snapshot()
         return self._engines.resolve(snap.primary_provider, model or self._inline_model)
 
-    def engines_status(self) -> dict[str, Any]:
+    def engines_status(self, *, refresh: bool = False) -> dict[str, Any]:
         # 열린 Composer 가 주기적으로 부르는 곳이라, 유휴 정리를 여기에 얹는다 (별도 타이머 없이).
         self.release_idle()
+        if refresh:
+            refresh_fn = getattr(self._engines, "refresh_models", None)
+            if callable(refresh_fn):
+                refresh_fn()
         choice = self.default_choice()
         inline = self.inline_choice()
         with self._lock:
@@ -211,17 +232,43 @@ class AssistantService:
 
     # --- 세션 --------------------------------------------------------------------
 
-    def create_session(self, provider: Optional[str] = None, model: Optional[str] = None) -> dict[str, Any]:
+    def create_session(
+        self,
+        provider: Optional[str] = None,
+        model: Optional[str] = None,
+        *,
+        retain: bool = False,
+        label: Optional[str] = None,
+    ) -> dict[str, Any]:
         self.release_idle()
         snap = self._policy.snapshot()
         choice = self._engines.resolve(provider or snap.primary_provider, model or snap.primary_model)
         sid = f"asst-{uuid.uuid4().hex[:12]}"
         sys_prompt = workspace_system_prompt(has_vibefs=bool(self._workspace))
         engine = self._engines.open_conversation(choice, lane="composer", session_id=sid, system_prompt=sys_prompt)
-        session = _Session(session_id=sid, engine=engine)
+        session = _Session(session_id=sid, engine=engine, retained=bool(retain), label=(label or "")[:120])
         with self._lock:
             self._sessions[session.session_id] = session
         return {"sessionId": session.session_id, "provider": choice.provider, "model": choice.model}
+
+    def list_sessions(self) -> list[dict[str, Any]]:
+        """살아 있는 세션 (실행 중 · 프론트 도구 결과 대기 수 · 유휴 시간)."""
+        now = time.monotonic()
+        with self._lock:
+            sessions = list(self._sessions.values())
+        return [
+            {
+                "sessionId": s.session_id,
+                "label": s.label or None,
+                "retained": s.retained,
+                "running": s.lock.locked(),
+                "pendingCalls": len(s.pending_calls),
+                "idleSeconds": int(max(0.0, now - s.last_used)),
+                "provider": s.engine.choice.provider,
+                "model": s.engine.choice.model,
+            }
+            for s in sessions
+        ]
 
     def close_session(self, session_id: str) -> None:
         with self._lock:
@@ -257,8 +304,9 @@ class AssistantService:
         self._maybe_switch_engine(session, provider, model)
         session.map_attached = False
         contexts, workspace_rules = self._mount_context(session, contexts)
-        contexts = self._workbench_context(session, contexts)
+        contexts = self._workbench_context(session, contexts, mode=mode)
         contexts, scope, server_specs = self._server_context(contexts, session.briefed)
+        turn_images = self._extract_images(session, contexts)
         all_tools = [*tools, *server_specs]
         digest = _tools_hash(all_tools)
         include_tools = all_tools if digest != session.tools_hash else None
@@ -296,7 +344,7 @@ class AssistantService:
         session.tool_rounds = 0
         session.pending_calls.clear()
         session.carry_results = []
-        return self._drive(session, message)
+        return self._drive(session, message, images=turn_images)
 
     def submit_tool_results(self, session_id: str, results: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
         session = self._get(session_id)
@@ -367,6 +415,12 @@ class AssistantService:
         ]
         return out, list(dict.fromkeys(scope)), specs
 
+    @staticmethod
+    def _misrouted_workspace_call(session: _Session, event: dict[str, Any]) -> bool:
+        """엔진 내장 도구 이벤트인데 이름이 이 세션의 워크스페이스(클라이언트) 도구 이름과 같다 — <tool_call> 로 불렀어야 한다."""
+        name = str(event.get("name") or "")
+        return bool(name) and "." in name and name in session.tool_risks
+
     def _is_server_call(self, session: _Session, name: str) -> bool:
         return bool(self._server and session.server_scope and self._server.handles(name))
 
@@ -427,8 +481,14 @@ class AssistantService:
                            content=content, role="reference")
         return [item, *rest], first
 
-    def _workbench_context(self, session: _Session, contexts: list[ContextItem]) -> list[ContextItem]:
-        """`workbench` 첨부 → 세션 작업대 저장(vibefs 의 wb_* 가 읽는다) + 본문을 작업대 지도로 바꾼다.
+    def _workbench_context(
+        self,
+        session: _Session,
+        contexts: list[ContextItem],
+        *,
+        mode: str = "agent",
+    ) -> list[ContextItem]:
+        """`workbench` 첨부 → 세션 작업대 저장(vibefs 의 wb_* · vf_* 가 읽는다) + 본문을 작업대 지도로 바꾼다.
 
         지도는 문서 · 레퍼런스 · 핀 구성이 바뀐 턴에만 통째로 보내고, 그 밖의 턴엔 범위 · 선택만 짧게 보낸다.
         """
@@ -446,6 +506,8 @@ class AssistantService:
             meta = json.loads(raw)
         except ValueError:
             meta = {}
+        if isinstance(meta, dict):
+            meta["mode"] = mode
         # 사용자가 @문서(target) 로 작업 문서를 명시 지정한 경우 작업대 대상도 함께 맞춘다
         explicit_doc = next(
             (c.ref_id for c in reversed(rest) if c.role == "target" and c.kind in ("doc", "document") and c.ref_id),
@@ -459,6 +521,13 @@ class AssistantService:
                 meta["scope"] = {"mode": "doc"}
             meta["docId"] = explicit_doc
             meta["designatedDocId"] = explicit_doc
+            if meta.get("vaultId"):
+                # 볼트 모드: 문서는 경로로 찾는다 — 같은 프로젝트 문서 목록에서 그 문서의 볼트 경로를 고른다
+                hit = next((d for d in meta.get("projectDocs") or []
+                            if isinstance(d, dict) and str(d.get("docId") or "") == explicit_doc and d.get("vaultPath")), None)
+                if hit is not None:
+                    meta["docVaultPath"] = hit["vaultPath"]
+        if isinstance(meta, dict):
             raw = json.dumps(meta, ensure_ascii=False)
         try:
             wb = self._workspace.set_workbench(session.session_id, raw)
@@ -467,7 +536,8 @@ class AssistantService:
             return rest
         if wb is None:
             return rest
-        sig = json.dumps({"doc": meta.get("docId"), "docs": [d.get("docId") for d in meta.get("projectDocs") or []],
+        sig = json.dumps({"doc": meta.get("docId"), "path": meta.get("docVaultPath"),
+                          "docs": [d.get("docId") for d in meta.get("projectDocs") or []],
                           "refs": [(r.get("refId"), sorted(r.get("pinIds") or []), r.get("layers") or {})
                                    for r in meta.get("references") or []]}, sort_keys=True)
         line = (f"파일 {len(session.mount.index.files)}개 (ws_overview · ws_collect · read_file)"
@@ -481,6 +551,10 @@ class AssistantService:
             sel = f"\n선택 칸: {', '.join(wb.selection[:6])}" if wb.selection else ""
             content = (roster(wb, line, edit_scope=wb.scope_label()) or "[작업대] 켜진 출처 없음") + sel + \
                 "\n(전체 지도를 다시 보려면 wb_overview)"
+            # 보고 있는 페이지 · 마크는 자주 바뀐다 — 지도와 달리 매 턴 붙인다
+            viewer = wb.viewer_line()
+            if viewer:
+                content += "\n" + viewer
         item = ContextItem(kind=WORKBENCH_KIND, ref_id="wb:workbench", label="작업대", content=content, role="reference")
         return [item, *rest]
 
@@ -513,19 +587,24 @@ class AssistantService:
             if not pid or pid in session.emitted_proposal_ids:
                 continue
             candidates = rec.get("candidates") or []
-            if not candidates:
+            outline_patch = rec.get("outlinePatch")
+            if not candidates and not isinstance(outline_patch, dict):
                 continue
             session.emitted_proposal_ids.add(pid)
-            ready.append({
+            warnings = list((rec.get("report") or {}).get("warnings") or rec.get("warnings") or [])
+            item = {
                 "proposalId": pid,
                 "docId": str(rec.get("docId") or ""),
                 "target": str(rec.get("target") or ""),
                 "mode": str(rec.get("mode") or "compose"),
                 "summary": str(rec.get("summary") or ""),
                 "candidates": candidates,
-                "warnings": list((rec.get("report") or {}).get("warnings") or []),
+                "warnings": warnings,
                 "createdAt": rec.get("createdAt") or 0,
-            })
+            }
+            if isinstance(outline_patch, dict):
+                item["outlinePatch"] = outline_patch
+            ready.append(item)
         return ready
 
     def _source_usage(self, session: _Session):
@@ -643,9 +722,78 @@ class AssistantService:
             logger.warning("[assistant] 읽은 범위 계산 실패: %s", exc)
             return None
 
+    def _new_fs_batches(self, session: _Session) -> list[dict[str, Any]]:
+        if self._workspace is None:
+            return []
+        journal = FsJournal(self._workspace.store.dir)
+        rows = journal.list_batches(session_id=session.session_id, since=session.msg_started, limit=20)
+        return [to_public_batch_summary(r) for r in rows]
+
+    def list_fs_batches(self, session_id: str) -> list[dict[str, Any]]:
+        self._get(session_id)
+        if self._workspace is None:
+            return []
+        journal = FsJournal(self._workspace.store.dir)
+        return [to_public_batch_summary(r) for r in journal.list_batches(session_id=session_id, limit=30)]
+
+    def undo_fs_batch(self, session_id: str, batch_id: str) -> dict[str, Any]:
+        self._get(session_id)
+        if self._workspace is None:
+            return {"ok": False, "batchId": batch_id, "message": "리소스 작업 공간이 활성화되어 있지 않습니다."}
+        tools = VaultFsTools(self._workspace.store, session_id)
+        try:
+            msg = tools.call("vf_undo", {"batchId": batch_id})
+            return {"ok": True, "batchId": batch_id, "message": msg}
+        except Exception as exc:
+            return {"ok": False, "batchId": batch_id, "message": str(exc)}
+
+    def _extract_images(self, session: _Session, contexts: list[ContextItem]) -> list[dict[str, str]]:
+        """첨부된 이미지 컨텍스트에서 멀티모달 엔진 블록(`{mimeType, data}`)을 꺼낸다.
+
+        1순위: 프론트가 직접 실어 보낸 `data_base64`
+        2순위: 볼트 내 기존 이미지 경로(`vault_path`) — 현재 작업대 `vaultRoot` 내부 경로만 안전하게 읽는다.
+        """
+        out: list[dict[str, str]] = []
+        vault_root: Optional[Path] = None
+        if self._workspace is not None:
+            wb_state = self._workspace.store.workbench_for(session.session_id) or {}
+            raw_root = str(wb_state.get("vaultRoot") or "").strip()
+            if raw_root:
+                vault_root = Path(raw_root).resolve()
+
+        for item in contexts:
+            if item.kind != "image":
+                continue
+            mime = item.mime_type or mimetypes.guess_type(item.vault_path or item.label)[0] or "image/png"
+            if item.data_base64:
+                out.append({"mimeType": mime, "data": item.data_base64})
+                continue
+            if item.vault_path and vault_root is not None:
+                rel = item.vault_path.replace("\\", "/").lstrip("/")
+                if ".." in rel.split("/"):
+                    continue
+                target = (vault_root / rel).resolve()
+                try:
+                    target.relative_to(vault_root)
+                except ValueError:
+                    continue
+                if target.is_file() and target.stat().st_size <= 10 * 1024 * 1024:
+                    try:
+                        b64 = base64.b64encode(target.read_bytes()).decode("ascii")
+                        out.append({"mimeType": mime, "data": b64})
+                    except OSError:
+                        continue
+        return out
+
     # --- 실행 루프 --------------------------------------------------------------------
 
-    def _drive(self, session: _Session, message: str) -> Iterator[dict[str, Any]]:
+    def _drive(
+        self,
+        session: _Session,
+        message: str,
+        *,
+        images: Optional[list[dict[str, str]]] = None,
+    ) -> Iterator[dict[str, Any]]:
         def stream() -> Iterator[dict[str, Any]]:
             # 잠금은 스트림이 실제로 시작될 때 잡는다 (시작 전에 끊긴 요청이 세션을 잠그지 않게).
             # 직전 실행이 중단 처리 중일 수 있으므로(agy 종료 · 정리) 잠깐 기다린다.
@@ -665,21 +813,49 @@ class AssistantService:
             del session.turn_windows[:-50]
             window_idx = min(window_idx, len(session.turn_windows) - 1)
             self._bind_conversation(session)
+            holding_slot = False
             try:
+                # 실행 슬롯 — 넘치면 알리고 기다린다. 기다리는 중 중단(연결 끊김 · interrupt)이면 바로 끝낸다.
+                if not self._run_slots.acquire(blocking=False):
+                    yield {"type": "status", "state": "queued", "message": "다른 작업이 끝나면 시작합니다."}
+                    while not self._run_slots.acquire(timeout=RUN_SLOT_POLL_SECONDS):
+                        if session.cancel.is_set():
+                            yield {"type": "error", "message": "대기 중에 중단했습니다.", "code": "interrupted"}
+                            yield {"type": "turn_done", "stopReason": "interrupted", "usage": {}, "durationMs": 0}
+                            return
+                holding_slot = True
                 yield {
                     "type": "turn_start",
                     "provider": session.engine.choice.provider,
                     "model": session.engine.choice.model,
                 }
                 current = message
+                pending_images = list(images or [])
                 turn_accumulated_text = ""
+                malformed_retries = 0
                 while True:
-                    calls, done, errored, model_text = yield from self._model_turn(session, current)
+                    calls, done, errored, model_text, malformed_summary = yield from self._model_turn(
+                        session, current, images=pending_images or None
+                    )
+                    pending_images = []
                     turn_accumulated_text += model_text
                     self._bind_conversation(session)
                     usage = _add_usage(usage, done.get("usage") or {})
                     if first_token is None and done.get("firstTokenMs") is not None:
                         first_token = int(done["firstTokenMs"])  # 첫 모델 턴 기준 (스트림 시작과 거의 같다)
+                    if malformed_summary and not calls and not errored and not session.cancel.is_set() and malformed_retries < 1:
+                        malformed_retries += 1
+                        yield {
+                            "type": "status",
+                            "state": "warning",
+                            "message": f"도구 호출 형식이 깨져 자동 재시도합니다 ({malformed_summary}).",
+                        }
+                        current = (
+                            f"[시스템 복구 안내] 직전 <tool_call> 파싱에 실패했습니다 ({malformed_summary}).\n"
+                            "너무 긴 원시 JSON AST 대신 간결한 형식(assets.register 의 경우 .vsyntax dsl 줄 배열 + style 짝)으로 "
+                            "유효한 JSON <tool_call>을 다시 호출하세요."
+                        )
+                        continue
                     server_calls = [c for c in calls if self._is_server_call(session, c.name)]
                     client_calls = [c for c in calls if not self._is_server_call(session, c.name)]
                     server_results: list[dict[str, Any]] = []
@@ -797,9 +973,14 @@ class AssistantService:
                         if proposals:
                             # 검증 통과한 wb_propose 개편안을 Staged Diff 큐로 내려보낸다
                             yield {"type": "workbench_proposals", "proposals": proposals}
+                        fs_batches = self._new_fs_batches(session)
+                        if fs_batches:
+                            yield {"type": "fs_batches", "batches": fs_batches}
                     yield {"type": "turn_done", **meta, "stopReason": stop}
                     return
             finally:
+                if holding_slot:
+                    self._run_slots.release()
                 if window_idx < len(session.turn_windows):
                     session.turn_windows[window_idx] = (session.turn_windows[window_idx][0], time.time())
                 session.last_used = time.monotonic()
@@ -808,16 +989,26 @@ class AssistantService:
         return stream()
 
     def _model_turn(
-        self, session: _Session, message: str
-    ) -> Generator[dict[str, Any], None, tuple[list[ToolCall], dict[str, Any], bool, str]]:
+        self,
+        session: _Session,
+        message: str,
+        *,
+        images: Optional[list[dict[str, str]]] = None,
+    ) -> Generator[dict[str, Any], None, tuple[list[ToolCall], dict[str, Any], bool, str, str | None]]:
         """모델 한 턴: 텍스트 · 도구 호출 이벤트를 흘리고 (결과를 기다릴 도구 호출, 턴 메타, 오류 여부, 누적 텍스트)를 돌려준다."""
-        extractor = ToolCallExtractor(id_prefix=f"c{session.tool_rounds}")
+        extractor_prefix = f"c{session.tool_rounds}"
+        extractor = ToolCallExtractor(id_prefix=extractor_prefix)
         calls: list[ToolCall] = []
         done: dict[str, Any] = {}
         errored = False
         reported = 0
         chunks: list[str] = []
-        for event in session.engine.run_turn(message, session.cancel):
+        turn_iter = (
+            session.engine.run_turn(message, session.cancel, images=images)
+            if images
+            else session.engine.run_turn(message, session.cancel)
+        )
+        for event in turn_iter:
             kind = event.get("type")
             if kind == "text_delta":
                 raw_chunk = event.get("text", "")
@@ -847,6 +1038,20 @@ class AssistantService:
                 # 엔진이 대화를 방금 만들었다 — 도구 호출이 오기 전에 작업 공간 마운트에 대화 id 를 묶는다
                 # (안 묶으면 첫 턴의 훅 · MCP 가 어느 세션인지 몰라 다른 세션 마운트를 볼 수 있었다)
                 self._bind_conversation(session)
+            elif kind == "agent_tool" and self._misrouted_workspace_call(session, event):
+                # 모델이 워크스페이스 도구(outline.* · slots.* …)를 <tool_call> 텍스트가 아니라 내장 도구로 불렀다.
+                # 엔진은 'unknown tool' 로 끝내 버리므로, 처음 보이는 순간 한 번만 정식 도구 호출로 옮겨 실행되게 한다.
+                key = str(event.get("callId") or event.get("stepIndex") or "")
+                params_ready = bool(event.get("params")) or event.get("state") != "running"
+                if key and params_ready and key not in session.rerouted_calls:
+                    session.rerouted_calls.add(key)
+                    params = event.get("params") if isinstance(event.get("params"), dict) else {}
+                    call = ToolCall(call_id=f"{extractor_prefix}-n{len(session.rerouted_calls)}", name=str(event.get("name")),
+                                    arguments=dict(params))
+                    is_async = session.tool_risks.get(call.name) in ASYNC_RISKS
+                    if not is_async:
+                        calls.append(call)
+                    yield _call_event(call, is_async)
             else:
                 if kind == "error":
                     errored = True
@@ -857,9 +1062,28 @@ class AssistantService:
         if tail:
             chunks.append(tail)
             yield {"type": "text_delta", "text": tail}
-        if extractor.malformed:
+        malformed_summary: str | None = None
+        if extractor.malformed_details:
+            parts: list[str] = []
+            for item in extractor.malformed_details:
+                logger.warning(
+                    "[assistant] malformed tool_call: name=%s reason=%s chars=%d detail=%s",
+                    item.name or "unknown",
+                    item.reason,
+                    item.chars,
+                    item.detail,
+                )
+                parts.append(f"{item.name or 'unknown'} · {item.reason} · {item.chars}자 ({item.detail})")
+            malformed_summary = "; ".join(parts)
+            yield {
+                "type": "status",
+                "state": "warning",
+                "message": f"도구 호출 파싱 실패: {malformed_summary}",
+            }
+        elif extractor.malformed:
+            malformed_summary = f"malformed {len(extractor.malformed)}건"
             yield {"type": "status", "state": "warning", "message": "형식이 잘못된 도구 호출을 무시했습니다."}
-        return calls, done, errored and not calls, "".join(chunks)
+        return calls, done, errored and not calls, "".join(chunks), malformed_summary
 
     # --- 인라인 액션 -------------------------------------------------------------
 
@@ -942,7 +1166,8 @@ class AssistantService:
         now = time.monotonic()
         with self._lock:
             idle = [s for s in self._sessions.values() if not s.lock.locked()]
-            stale = [s for s in idle if now - s.last_used > SESSION_IDLE_SECONDS]
+            # 기준점 세션은 사용자가 완료할 때 닫는다 (오래 손대지 않았을 때만 정리)
+            stale = [s for s in idle if now - s.last_used > (RETAINED_IDLE_SECONDS if s.retained else SESSION_IDLE_SECONDS)]
             for session in stale:
                 self._sessions.pop(session.session_id, None)
             stale_ids = {s.session_id for s in stale}

@@ -210,21 +210,33 @@ class IndexJobRunner:
         last_stage = [""]
         files: list[list[dict[str, Any]]] = [[]]
 
+        started_mono = time.monotonic()
+
         def progress(stage: str, pct: float, detail: dict[str, Any]) -> None:
             job.stage = stage
             job.progress = pct
             if isinstance(detail.get("files"), list):
                 files[0] = detail["files"]
             now = time.monotonic()
-            # 단계가 바뀔 때도 저장 — 목록(새로고침)이 "수집 2%" 같은 지난 단계에 멈춰 있지 않게
+            # 화면 폴링/세션 대시보드에서 배치·카드·비전 카운터와 경과시간을 바로 보여줄 수 있게 요약 저장
+            compact_detail: dict[str, Any] = {
+                k: detail[k]
+                for k in ("batches", "done", "cards", "segments", "cached", "failedBatches", "visionDone", "visionTotal", "sections", "fileCount")
+                if k in detail and detail[k] is not None
+            }
+            compact_detail["elapsedSeconds"] = round(now - started_mono, 1)
+            # 단계가 바뀌거나 배치/비전이 진전될 때도 저장 — 목록·세션 대시보드가 최신 카운터를 바로 표시하게
             stage_changed = stage != last_stage[0]
             last_stage[0] = stage
-            if stage_changed or stage in ("done", "write") or now - last_persist[0] >= _PERSIST_INTERVAL:
+            batch_step = stage == "enrich" and "done" in detail
+            if stage_changed or batch_step or stage in ("done", "write", "vision") or now - last_persist[0] >= _PERSIST_INTERVAL:
                 last_persist[0] = now
                 self._jobs.save(job)
-                extra = {"files": files[0]} if files[0] else {}
+                extra: dict[str, Any] = {"stage_detail": compact_detail}
+                if files[0]:
+                    extra["files"] = files[0]
                 self._update_deck(job, status="indexing", stage=stage, progress=int(pct * 100), **extra)
-            self._emit(job, "progress", detail)
+            self._emit(job, "progress", {**detail, "elapsedSeconds": compact_detail["elapsedSeconds"]})
 
         spec = IndexSpec(
             deck_id=job.deck_id,
@@ -255,6 +267,7 @@ class IndexJobRunner:
             job,
             status="ready",
             stage="done",
+            stage_detail={},
             progress=100,
             depth=spec.depth,
             stat=DeckStat.from_pipeline(stats),
@@ -282,6 +295,7 @@ class IndexJobRunner:
             has_previous = self._files.deck_dir(job.deck_id).joinpath("deck.json").exists()
             # 재색인이 실패 · 취소돼도 이전 빌드는 계속 쓸 수 있다
             self._update_deck(job, status="ready" if has_previous else status, stage=status,
+                              stage_detail={},
                               error=error, progress=100 if has_previous else int(job.progress * 100))
 
 

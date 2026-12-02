@@ -125,6 +125,18 @@ export const BlockStaticPreview: React.FC<BlockStaticPreviewProps> = ({
       selectedBlockId: null,
       selectedSlotId: null,
       renderSlot,
+      renderNestedBlocks: (nestedBlocks) => (
+        <div className="flex flex-col gap-3">
+          {nestedBlocks.map((child) => {
+            const { View } = getBlockView(child.kind);
+            return (
+              <div key={child.blockId} className="min-w-0">
+                <View block={child} ctx={ctxFor(child)} />
+              </div>
+            );
+          })}
+        </div>
+      ),
       renderSummary: (summary, spacing) => (
         <div className={`flex flex-col items-end w-full ${spacing}`}>
           <div style={{ width: summary.width || "320px" }} className="space-y-1.5 text-[13px] text-slate-600">
