@@ -12,7 +12,12 @@ import assert from "node:assert/strict";
 
 import type { OutlineNode, TreePatchRequest } from "@vibe/outliner/core";
 import { applyPatch, flatToTree, importTree } from "@vibe/outliner/core";
-import { buildOutlineUnifiedDiff, registerLiveOutlineSession } from "@vibe/outline-sync";
+import {
+  buildFoldedOutlineDiffView,
+  buildOutlineUnifiedDiff,
+  registerLiveOutlineSession,
+  type OutlineDiffDisplayItem,
+} from "@vibe/outline-sync";
 import { buildOutlinePatchChange, createV2AiWorkspace } from "@vibe/ai-vault";
 import { parseOutlineJson, serializeOutlineJson, type OutlineFilePayload } from "@vibe/vault-formats";
 import { createIdeWorkbenchRuntime } from "../model/useIdeWorkbench";
@@ -285,5 +290,107 @@ describe(".outline 인라인 Unified Diff 및 패치 안전성", () => {
       unregister();
     }
     ai.dispose();
+  });
+
+  it("UD-6 buildFoldedOutlineDiffView: 조상 경로 + 앞뒤 2줄 형제 컨텍스트 유지 · 무변경 상위 구간 접기 · 개별 펼침 · Hunk 인덱싱", () => {
+    const deepRoots: OutlineNode[] = [
+      {
+        id: "r-v1",
+        text: "02.03 Task_V1",
+        children: [
+          {
+            id: "sec-prod",
+            text: "Product Delivery",
+            children: Array.from({ length: 6 }, (_, idx) => ({
+              id: `prod-${idx + 1}`,
+              text: `기존 작업 ${idx + 1}`,
+              children: [],
+            })),
+          },
+          {
+            id: "sec-ops",
+            text: "0) 프로젝트 오퍼레이션 세팅",
+            children: [
+              { id: "ops-1", text: "기존 세팅 1", children: [] },
+              { id: "ops-2", text: "기존 세팅 2", children: [] },
+              { id: "ops-3", text: "기존 세팅 3", children: [] },
+              { id: "ops-4", text: "기존 세팅 4", children: [] },
+              { id: "ops-5", text: "기존 세팅 5", children: [] },
+            ],
+          },
+          {
+            id: "sec-grant",
+            text: "정부지원사업 지원",
+            children: [
+              { id: "grant-1", text: "법인 설립?", children: [] },
+              { id: "grant-2", text: "사업계획서 초안", children: [] },
+            ],
+          },
+        ],
+      },
+    ];
+
+    const requests: TreePatchRequest[] = [
+      { op: "replace", id: "ops-5", text: "기존 세팅 5 (강화)" },
+      {
+        op: "insert_after",
+        targetId: "ops-5",
+        items: [{ text: "로컬 우선 데스크톱 킥오프" }],
+      },
+    ];
+
+    const diff = buildOutlineUnifiedDiff(deepRoots, requests);
+    const folded = buildFoldedOutlineDiffView(diff.lines, { contextRadius: 2 });
+
+    // 1) Hunk 1개 (modified-old + modified-new + added 연속 3줄)
+    assert.equal(folded.hunks.length, 1);
+    assert.equal(folded.hunks[0].changedLineCount, 3);
+
+    // 2) 조상 경로(02.03 Task_V1, 0) 프로젝트 오퍼레이션 세팅) 보존
+    const isLineItem = (
+      it: OutlineDiffDisplayItem
+    ): it is Extract<OutlineDiffDisplayItem, { kind: "line" }> => it.kind === "line";
+    const visibleLineTexts = folded.items.filter(isLineItem).map((it) => it.line.text);
+    assert.ok(visibleLineTexts.includes("02.03 Task_V1"));
+    assert.ok(visibleLineTexts.includes("0) 프로젝트 오퍼레이션 세팅"));
+    const ancestorLines = folded.items.filter(
+      (it): it is Extract<OutlineDiffDisplayItem, { kind: "line" }> =>
+        it.kind === "line" && it.isAncestorContext
+    );
+    assert.deepEqual(
+      ancestorLines.map((it) => it.line.text),
+      ["02.03 Task_V1", "0) 프로젝트 오퍼레이션 세팅"]
+    );
+
+    // 3) 앞뒤 2줄 형제 컨텍스트(ops-3, ops-4)는 보이고, 앞쪽 무변경 형제(ops-1, ops-2) 및 상위 무변경 서브트리(Product Delivery)는 접힘
+    assert.ok(visibleLineTexts.includes("기존 세팅 3"));
+    assert.ok(visibleLineTexts.includes("기존 세팅 4"));
+    assert.ok(!visibleLineTexts.includes("Product Delivery"));
+    assert.ok(!visibleLineTexts.includes("기존 세팅 1"));
+    assert.ok(!visibleLineTexts.includes("정부지원사업 지원"));
+
+    const folds = folded.items.filter((it) => it.kind === "fold");
+    assert.equal(folds.length, 3, "Product Delivery(7줄), ops-1~2(2줄), 정부지원사업(3줄) 3개 접힘 구간");
+    assert.equal(folds[0].hiddenCount, 7);
+    assert.equal(folds[0].previewText, "Product Delivery");
+    assert.equal(folds[1].hiddenCount, 2);
+    assert.equal(folds[2].hiddenCount, 3);
+    assert.equal(folded.totalHiddenCount, 12);
+
+    // 4) 첫 번째 접힌 구간만 개별 펼침
+    const partialExpanded = buildFoldedOutlineDiffView(diff.lines, {
+      contextRadius: 2,
+      expandedFoldKeys: new Set([folds[0].key]),
+    });
+    assert.equal(partialExpanded.totalHiddenCount, 5);
+    assert.ok(
+      partialExpanded.items.some((it) => it.kind === "line" && it.line.text === "Product Delivery")
+    );
+
+    // 5) showAll: true 시 전체 트리 그대로 표시
+    const allView = buildFoldedOutlineDiffView(diff.lines, { showAll: true });
+    assert.equal(allView.totalHiddenCount, 0);
+    assert.equal(allView.items.length, diff.lines.length);
+    assert.equal(allView.hunks.length, 1);
   });
 });

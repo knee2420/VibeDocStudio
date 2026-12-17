@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vibe-pydantic-ai"
+version = "0.1.0"
+description = "Spec-Kit 기반 Pydantic AI 멀티 에이전트 번들 (Lead · Resource · Outline · FastA2A · MCP · KernelEffect SSE)"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic-ai-slim[google,openai,anthropic,mcp]>=2.0.0",
+    "pydantic-graph>=2.0.0",
+    "fasta2a>=2.0.0",
+    "mcp>=1.10.0",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "pymupdf>=1.24.0",
+    "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0", "pytest-asyncio>=0.24.0"]
+
+[project.scripts]
+vibe-pydantic-server = "vibe_pydantic_ai.server:main"
+vibe-pydantic-mcp = "vibe_pydantic_ai.mcp_server.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["vibe_pydantic_ai*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]

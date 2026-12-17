@@ -10,6 +10,13 @@ export interface PlaygroundMockEntry {
 
 export const PLAYGROUND_MOCKS: readonly PlaygroundMockEntry[] = [
   {
+    id: "v3-kernel-lab",
+    aliases: ["v3", "kernel", "adk"],
+    label: "v3-kernel-lab",
+    description: "Spec-Kit 기반 Multi-Agent(ACP) 실험실 — Google ADK(:8101) vs Pydantic AI(:8102) A/B 비교",
+    Component: React.lazy(() => import("./v3-kernel-lab")),
+  },
+  {
     id: "v2-ide",
     aliases: ["v2", "ide"],
     label: "v2-ide",

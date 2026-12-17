@@ -363,3 +363,229 @@ export function buildOutlineUnifiedDiff(
     afterSummary: preview.afterSummary,
   };
 }
+
+export type OutlineDiffDisplayItem =
+  | {
+      readonly kind: "line";
+      readonly lineIndex: number;
+      readonly line: OutlineUnifiedDiffLine;
+      /** 변경된 줄의 상위 족보(조상 경로) 맥락으로 유지된 context 줄 여부 */
+      readonly isAncestorContext: boolean;
+      /** 이 줄이 특정 변경 Hunk 의 첫 줄이면 0-based hunk index, 아니면 null */
+      readonly hunkStartIndex: number | null;
+    }
+  | {
+      readonly kind: "fold";
+      readonly key: string;
+      readonly startIndex: number;
+      readonly endIndex: number;
+      readonly hiddenCount: number;
+      readonly minDepth: number;
+      readonly previewText: string;
+    };
+
+export interface OutlineDiffHunk {
+  readonly index: number;
+  readonly startLineIndex: number;
+  readonly firstLineKey: string;
+  readonly firstNodeId: string;
+  readonly changedLineCount: number;
+}
+
+export interface FoldedOutlineDiffView {
+  readonly items: readonly OutlineDiffDisplayItem[];
+  readonly hunks: readonly OutlineDiffHunk[];
+  readonly totalHiddenCount: number;
+}
+
+export interface BuildFoldedOutlineDiffOptions {
+  /** 변경 줄 앞뒤로 유지할 같은 부모 형제 context 줄 수 (기본 2) */
+  readonly contextRadius?: number;
+  /** true 면 접지 않고 전체 트리를 그대로 반환 */
+  readonly showAll?: boolean;
+  /** 사용자가 개별적으로 펼친 fold 구간 키 집합 */
+  readonly expandedFoldKeys?: ReadonlySet<string>;
+}
+
+/**
+ * GitHub 스타일 `.outline` Unified Diff 접기 뷰를 생성한다.
+ * - 변경된 줄(`kind !== "context"`)과 그 조상 경로(상위 족보), 앞뒤 형제 컨텍스트(±contextRadius)만 유지한다.
+ * - 나머지 무변경 구간은 클릭해 펼칠 수 있는 `fold` 항목으로 압축한다(1줄짜리 구간은 접지 않는다).
+ * - 연속된 변경 줄 묶음을 `hunks` 로 인덱싱해 자동 포커싱 및 이전/다음 점프에 제공한다.
+ */
+export function buildFoldedOutlineDiffView(
+  lines: readonly OutlineUnifiedDiffLine[],
+  options?: BuildFoldedOutlineDiffOptions
+): FoldedOutlineDiffView {
+  if (lines.length === 0) {
+    return { items: [], hunks: [], totalHiddenCount: 0 };
+  }
+
+  const contextRadius = Math.max(0, options?.contextRadius ?? 2);
+  const showAll = Boolean(options?.showAll);
+  const expandedFoldKeys = options?.expandedFoldKeys;
+
+  // 1. 연속 변경 구간(Hunk) 인덱싱
+  const hunks: OutlineDiffHunk[] = [];
+  const hunkStartByLineIndex = new Map<number, number>();
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.kind === "context") continue;
+    if (i === 0 || lines[i - 1].kind === "context") {
+      const idx = hunks.length;
+      hunkStartByLineIndex.set(i, idx);
+      hunks.push({
+        index: idx,
+        startLineIndex: i,
+        firstLineKey: line.key,
+        firstNodeId: line.nodeId,
+        changedLineCount: 1,
+      });
+    } else {
+      const prev = hunks[hunks.length - 1];
+      hunks[hunks.length - 1] = {
+        ...prev,
+        changedLineCount: prev.changedLineCount + 1,
+      };
+    }
+  }
+
+  if (showAll || hunks.length === 0) {
+    return {
+      items: lines.map((line, lineIndex) => ({
+        kind: "line",
+        lineIndex,
+        line,
+        isAncestorContext: false,
+        hunkStartIndex: hunkStartByLineIndex.get(lineIndex) ?? null,
+      })),
+      hunks,
+      totalHiddenCount: 0,
+    };
+  }
+
+  // 2. DFS pre-order 깊이 스택으로 각 줄의 부모 인덱스 계산
+  const parentIdx = new Int32Array(lines.length).fill(-1);
+  const depthStack: number[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const d = Math.max(0, lines[i].depth);
+    parentIdx[i] = d > 0 && d - 1 < depthStack.length ? depthStack[d - 1] : -1;
+    depthStack.length = d;
+    depthStack[d] = i;
+  }
+
+  // 3. 변경 줄 + 조상 경로 + 같은 부모 앞뒤 형제 컨텍스트 표시 마킹
+  const keep = new Uint8Array(lines.length);
+  const ancestorContext = new Uint8Array(lines.length);
+
+  for (let i = 0; i < lines.length; i += 1) {
+    if (lines[i].kind === "context") continue;
+    keep[i] = 1;
+
+    // 조상 경로 보존
+    let anc = parentIdx[i];
+    while (anc !== -1) {
+      keep[anc] = 1;
+      if (lines[anc].kind === "context") {
+        ancestorContext[anc] = 1;
+      }
+      anc = parentIdx[anc];
+    }
+
+    if (contextRadius <= 0) continue;
+
+    const myDepth = lines[i].depth;
+    const myParent = parentIdx[i];
+
+    // 앞쪽 같은 부모 형제 context 최대 contextRadius 개 유지
+    let foundBefore = 0;
+    for (let j = i - 1; j >= 0; j -= 1) {
+      if (lines[j].depth < myDepth) break;
+      if (lines[j].depth === myDepth && parentIdx[j] === myParent) {
+        if (lines[j].kind !== "context") break;
+        keep[j] = 1;
+        foundBefore += 1;
+        if (foundBefore >= contextRadius) break;
+      }
+    }
+
+    // 뒤쪽 같은 부모 형제 context 최대 contextRadius 개 유지
+    let foundAfter = 0;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if (lines[j].depth < myDepth) break;
+      if (lines[j].depth === myDepth && parentIdx[j] === myParent) {
+        if (lines[j].kind !== "context") break;
+        keep[j] = 1;
+        foundAfter += 1;
+        if (foundAfter >= contextRadius) break;
+      }
+    }
+  }
+
+  // 4. 1줄짜리 무변경 구간은 접지 않고 그대로 표시 (접기 바 높이와 동일하므로)
+  let scan = 0;
+  while (scan < lines.length) {
+    if (keep[scan]) {
+      scan += 1;
+      continue;
+    }
+    const start = scan;
+    while (scan < lines.length && !keep[scan]) scan += 1;
+    if (scan - start <= 1) {
+      keep[start] = 1;
+    }
+  }
+
+  // 5. 표시 아이템 배열 조립 (개별 펼침 반영)
+  const items: OutlineDiffDisplayItem[] = [];
+  let totalHiddenCount = 0;
+  let i = 0;
+  while (i < lines.length) {
+    if (keep[i]) {
+      items.push({
+        kind: "line",
+        lineIndex: i,
+        line: lines[i],
+        isAncestorContext: Boolean(ancestorContext[i]),
+        hunkStartIndex: hunkStartByLineIndex.get(i) ?? null,
+      });
+      i += 1;
+      continue;
+    }
+
+    const start = i;
+    let minDepth = lines[i].depth;
+    while (i < lines.length && !keep[i]) {
+      if (lines[i].depth < minDepth) minDepth = lines[i].depth;
+      i += 1;
+    }
+    const end = i;
+    const foldKey = `fold-${start}-${end}`;
+
+    if (expandedFoldKeys?.has(foldKey)) {
+      for (let k = start; k < end; k += 1) {
+        items.push({
+          kind: "line",
+          lineIndex: k,
+          line: lines[k],
+          isAncestorContext: false,
+          hunkStartIndex: null,
+        });
+      }
+    } else {
+      const hiddenCount = end - start;
+      totalHiddenCount += hiddenCount;
+      items.push({
+        kind: "fold",
+        key: foldKey,
+        startIndex: start,
+        endIndex: end,
+        hiddenCount,
+        minDepth,
+        previewText: lines[start].text,
+      });
+    }
+  }
+
+  return { items, hunks, totalHiddenCount };
+}

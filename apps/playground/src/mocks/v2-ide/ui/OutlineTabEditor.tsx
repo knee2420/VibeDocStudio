@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Check,
   ChevronDown,
+  ChevronUp,
   Eye,
   EyeOff,
   FilePlus2,
@@ -16,6 +17,7 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  UnfoldVertical,
   Unlink,
   Wand2,
   X,
@@ -80,6 +82,7 @@ import { AnchorChips, AnchorDraft, outlineNodeSelector } from "./ai/AnchorChips"
 import {
   bindVDocToExistingOutline,
   type BridgeOpenMode,
+  buildFoldedOutlineDiffView,
   buildOutlineUnifiedDiff,
   collectVDocCandidatesForOutline,
   commitStagedAssetToOutlineAndVDoc,
@@ -368,9 +371,15 @@ interface CompiledPreviewSnapshot {
 /**
  * `.outline` 에디터 인라인 Unified Diff 리뷰 레이어 (`agy-ide` Review Changes 스타일).
  * - 대기 중인 `outline-patch` Staged 제안이 있으면 코드 에디터처럼 `-`(삭제/원문) · `+`(추가/수정) 인라인 Diff 로 보여 준다.
- * - `Alt+Enter` 로 즉시 승인, `Alt+Shift+Enter` 로 거절 가능하며, 실패 연산(`failedOps`)이 있으면 위험한 부분 적용을 차단한다.
+ * - 기본값은 GitHub 스타일 변경 중심 뷰(조상 경로 + 앞뒤 2줄 형제 컨텍스트 유지, 무변경 구간 접기)이며 첫 변경 위치로 자동 포커싱한다.
+ * - `Alt+Enter` 로 즉시 승인, `Alt+Shift+Enter` 로 거절, `Alt+↑/↓` 로 변경 Hunk 간 이동 가능하며, 실패 연산(`failedOps`)이 있으면 부분 적용을 차단한다.
  */
-const OutlineDiffRow: React.FC<{ readonly line: OutlineUnifiedDiffLine }> = React.memo(({ line }) => {
+const OutlineDiffRow: React.FC<{
+  readonly line: OutlineUnifiedDiffLine;
+  readonly isAncestorContext?: boolean;
+  readonly hunkStartIndex?: number | null;
+  readonly isHighlighted?: boolean;
+}> = React.memo(({ line, isAncestorContext = false, hunkStartIndex = null, isHighlighted = false }) => {
   const isRemoved = line.kind === "removed" || line.kind === "modified-old";
   const isAdded = line.kind === "added" || line.kind === "modified-new";
   const gutterChar = isRemoved ? "−" : isAdded ? "+" : " ";
@@ -378,18 +387,25 @@ const OutlineDiffRow: React.FC<{ readonly line: OutlineUnifiedDiffLine }> = Reac
     ? "border-l-2 border-rose-500/80 bg-rose-500/12 text-rose-200/85"
     : isAdded
       ? "border-l-2 border-emerald-400/90 bg-emerald-500/12 text-emerald-100"
-      : "border-l-2 border-transparent text-slate-400";
+      : isAncestorContext
+        ? "border-l-2 border-slate-500/40 bg-white/[0.02] text-slate-300/90"
+        : "border-l-2 border-transparent text-slate-400";
   const gutterCls = isRemoved
     ? "text-rose-400 font-bold"
     : isAdded
       ? "text-emerald-400 font-bold"
       : "text-slate-600";
+  const highlightCls = isHighlighted ? "ring-1 ring-amber-400/85 bg-amber-400/15" : "";
 
   return (
     <div
       data-testid="outline-diff-line"
       data-diff-kind={line.kind}
-      className={`flex items-start gap-2 rounded-r px-2 py-0.5 text-[13px] leading-[1.55] transition-colors ${rowCls}`}
+      data-diff-node-id={line.nodeId}
+      data-diff-line-key={line.key}
+      data-diff-hunk-index={hunkStartIndex !== null ? String(hunkStartIndex) : undefined}
+      data-diff-ancestor={isAncestorContext ? "true" : undefined}
+      className={`flex items-start gap-2 rounded-r px-2 py-0.5 text-[13px] leading-[1.55] transition-colors ${rowCls} ${highlightCls}`}
     >
       <span className={`w-4 shrink-0 select-none text-center font-mono text-[12px] ${gutterCls}`}>
         {gutterChar}
@@ -399,7 +415,13 @@ const OutlineDiffRow: React.FC<{ readonly line: OutlineUnifiedDiffLine }> = Reac
         style={{ paddingLeft: `${Math.min(line.depth, 10) * 18}px` }}
       >
         <span
-          className={`mt-[8px] h-1.5 w-1.5 shrink-0 rounded-full ${isRemoved ? "bg-rose-400/80" : isAdded ? "bg-emerald-400" : "bg-slate-500/70"
+          className={`mt-[8px] h-1.5 w-1.5 shrink-0 rounded-full ${isRemoved
+            ? "bg-rose-400/80"
+            : isAdded
+              ? "bg-emerald-400"
+              : isAncestorContext
+                ? "bg-slate-400/85"
+                : "bg-slate-500/70"
             }`}
         />
         <div className="min-w-0 flex-1">
@@ -417,6 +439,41 @@ const OutlineDiffRow: React.FC<{ readonly line: OutlineUnifiedDiffLine }> = Reac
         </div>
       </div>
     </div>
+  );
+});
+
+const OutlineDiffFoldRow: React.FC<{
+  readonly foldKey: string;
+  readonly hiddenCount: number;
+  readonly minDepth: number;
+  readonly previewText: string;
+  readonly onExpand: (key: string) => void;
+}> = React.memo(({ foldKey, hiddenCount, minDepth, previewText, onExpand }) => {
+  const preview = previewText.trim();
+  return (
+    <button
+      type="button"
+      data-testid="outline-diff-fold-gap"
+      data-fold-key={foldKey}
+      onClick={() => onExpand(foldKey)}
+      title={`변경 없는 ${hiddenCount}개 항목 펼치기`}
+      className="group my-1 flex w-full items-center gap-2 rounded border border-dashed border-white/10 bg-white/[0.03] px-2 py-1 text-left text-[11.5px] text-slate-400 transition-colors hover:border-sky-400/40 hover:bg-sky-500/10 hover:text-sky-200"
+    >
+      <span className="flex w-4 shrink-0 items-center justify-center text-slate-500 group-hover:text-sky-300">
+        <UnfoldVertical className="h-3.5 w-3.5" />
+      </span>
+      <div
+        className="flex min-w-0 flex-1 items-center gap-1.5"
+        style={{ paddingLeft: `${Math.min(minDepth, 10) * 18}px` }}
+      >
+        <span className="shrink-0 font-medium">⋯ 변경 없는 {hiddenCount}개 항목 펼치기</span>
+        {preview && (
+          <span className="truncate text-[11px] text-slate-500 group-hover:text-sky-300/80">
+            · {preview}
+          </span>
+        )}
+      </div>
+    </button>
   );
 });
 
@@ -449,20 +506,50 @@ const OutlineDiffAwareCanvas: React.FC<{
     [queue, path]
   );
 
-  // diffId 기준으로 모드/에러를 격리하여 새 outline-patch 유입 시 자동으로 Unified Diff 로 전환한다
+  // diffId 기준으로 모드/접기/포커스/에러를 격리하여 새 outline-patch 유입 시 자동으로 변경 중심 Unified Diff 로 전환한다
   const [modeOverride, setModeOverride] = useState<{
     readonly diffId: string;
     readonly mode: "diff" | "edit";
   } | null>(null);
-  const [changesOnly, setChangesOnly] = useState(false);
+  const [showAllState, setShowAllState] = useState<{
+    readonly diffId: string;
+    readonly showAll: boolean;
+  } | null>(null);
+  const [expandedFoldsState, setExpandedFoldsState] = useState<{
+    readonly diffId: string;
+    readonly keys: readonly string[];
+  } | null>(null);
+  const [activeHunkState, setActiveHunkState] = useState<{
+    readonly diffId: string;
+    readonly index: number;
+  } | null>(null);
+  const [highlightedLineKey, setHighlightedLineKey] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<{
     readonly diffId: string;
     readonly message: string;
   } | null>(null);
 
+  const diffContainerRef = useRef<HTMLDivElement | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
   const activeDiffId = pendingChange?.diffId ?? null;
   const viewMode: "diff" | "edit" =
     activeDiffId && modeOverride?.diffId === activeDiffId ? modeOverride.mode : "diff";
+  const showAllLines =
+    Boolean(activeDiffId && showAllState?.diffId === activeDiffId && showAllState.showAll);
+  const expandedFoldKeys = useMemo(
+    () =>
+      new Set(
+        activeDiffId && expandedFoldsState?.diffId === activeDiffId ? expandedFoldsState.keys : []
+      ),
+    [activeDiffId, expandedFoldsState]
+  );
   const applyError =
     activeDiffId && errorState?.diffId === activeDiffId ? errorState.message : null;
 
@@ -482,6 +569,23 @@ const OutlineDiffAwareCanvas: React.FC<{
     );
   }, [pendingChange, doc.rootNodes]);
 
+  const foldedView = useMemo(() => {
+    if (!diff) return null;
+    return buildFoldedOutlineDiffView(diff.lines, {
+      contextRadius: 2,
+      showAll: showAllLines,
+      expandedFoldKeys,
+    });
+  }, [diff, showAllLines, expandedFoldKeys]);
+
+  const hunkCount = foldedView?.hunks.length ?? 0;
+  const activeHunkIndex = useMemo(() => {
+    if (hunkCount === 0) return 0;
+    const raw =
+      activeDiffId && activeHunkState?.diffId === activeDiffId ? activeHunkState.index : 0;
+    return Math.min(Math.max(0, raw), hunkCount - 1);
+  }, [activeDiffId, activeHunkState, hunkCount]);
+
   const stale = Boolean(ai && pendingChange && ai.isStale(pendingChange));
 
   const hasBoundVDoc = Boolean(
@@ -489,6 +593,75 @@ const OutlineDiffAwareCanvas: React.FC<{
     (doc.docBindings && Object.keys(doc.docBindings).length > 0)
   );
   const canApprove = Boolean(ai && pendingChange && diff && diff.failedOps.length === 0);
+
+  const pulseLineHighlight = useCallback((lineKey: string | null) => {
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    setHighlightedLineKey(lineKey);
+    if (lineKey) {
+      highlightTimerRef.current = setTimeout(() => {
+        setHighlightedLineKey((cur) => (cur === lineKey ? null : cur));
+      }, 1400);
+    }
+  }, []);
+
+  const scrollAndPulseElement = useCallback(
+    (el: HTMLElement | null, behavior: ScrollBehavior) => {
+      if (!el) return false;
+      el.scrollIntoView({ behavior, block: "center", inline: "nearest" });
+      pulseLineHighlight(el.getAttribute("data-diff-line-key"));
+      return true;
+    },
+    [pulseLineHighlight]
+  );
+
+  const jumpToHunk = useCallback(
+    (targetIndex: number, behavior: ScrollBehavior = "smooth") => {
+      if (!activeDiffId || !foldedView || foldedView.hunks.length === 0) return;
+      const total = foldedView.hunks.length;
+      const wrapped = ((targetIndex % total) + total) % total;
+      setActiveHunkState({ diffId: activeDiffId, index: wrapped });
+      requestAnimationFrame(() => {
+        const container = diffContainerRef.current;
+        if (!container) return;
+        const el = container.querySelector<HTMLElement>(
+          `[data-diff-hunk-index="${wrapped}"]`
+        );
+        scrollAndPulseElement(el, behavior);
+      });
+    },
+    [activeDiffId, foldedView, scrollAndPulseElement]
+  );
+
+  const handleExpandFold = useCallback(
+    (foldKey: string) => {
+      if (!activeDiffId) return;
+      setExpandedFoldsState((prev) => {
+        const base = prev && prev.diffId === activeDiffId ? prev.keys : [];
+        if (base.includes(foldKey)) return prev;
+        return { diffId: activeDiffId, keys: [...base, foldKey] };
+      });
+    },
+    [activeDiffId]
+  );
+
+  const handleToggleShowAll = useCallback(() => {
+    if (!activeDiffId) return;
+    const nextShowAll = !showAllLines;
+    setShowAllState({ diffId: activeDiffId, showAll: nextShowAll });
+    if (!nextShowAll) {
+      setExpandedFoldsState({ diffId: activeDiffId, keys: [] });
+    }
+    if (hunkCount > 0) {
+      requestAnimationFrame(() => {
+        const container = diffContainerRef.current;
+        if (!container) return;
+        const el = container.querySelector<HTMLElement>(
+          `[data-diff-hunk-index="${activeHunkIndex}"]`
+        );
+        scrollAndPulseElement(el, "auto");
+      });
+    }
+  }, [activeDiffId, showAllLines, hunkCount, activeHunkIndex, scrollAndPulseElement]);
 
   const handleApprove = useCallback(
     (recompileBoundVDocs = false) => {
@@ -512,33 +685,106 @@ const OutlineDiffAwareCanvas: React.FC<{
     ai.reject([pendingChange.diffId]);
   }, [ai, pendingChange]);
 
-  // agy-ide 동일 단축키: Alt+Enter 승인 / Alt+Shift+Enter 거절
+  const showUnifiedDiff = Boolean(pendingChange && diff && foldedView && viewMode === "diff");
+
+  // 새 Diff 가 열리거나 Unified Diff 모드로 진입하면 첫 번째 변경 Hunk 로 즉시 자동 포커싱한다
+  useEffect(() => {
+    if (!showUnifiedDiff || !activeDiffId || hunkCount === 0) return;
+    const raf = requestAnimationFrame(() => {
+      const container = diffContainerRef.current;
+      if (!container) return;
+      const el = container.querySelector<HTMLElement>(`[data-diff-hunk-index="0"]`);
+      scrollAndPulseElement(el, "auto");
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [showUnifiedDiff, activeDiffId, hunkCount, scrollAndPulseElement]);
+
+  // 우측 변경안 패널의 LocateFixed 버튼 등 외부 reveal 요청을 Unified Diff 에서도 즉시 포커싱 처리한다
+  useEffect(() => {
+    if (!showUnifiedDiff || !diff || !foldedView || !activeDiffId) return;
+    return subscribeOutlineReveal(path, (nodeId) => {
+      if (!nodeId || nodeId === "__diff_first__") {
+        jumpToHunk(0, "smooth");
+        return;
+      }
+      // 해당 nodeId 의 변경 줄 우선, 없으면 일반 줄 탐색
+      const changedIdx = diff.lines.findIndex(
+        (l) => l.nodeId === nodeId && l.kind !== "context"
+      );
+      const targetIdx =
+        changedIdx !== -1 ? changedIdx : diff.lines.findIndex((l) => l.nodeId === nodeId);
+
+      if (targetIdx === -1) {
+        jumpToHunk(0, "smooth");
+        return;
+      }
+
+      // 접힌 구간 안에 있다면 먼저 해당 구간만 펼친다
+      const enclosingFold = foldedView.items.find(
+        (item) =>
+          item.kind === "fold" && targetIdx >= item.startIndex && targetIdx < item.endIndex
+      );
+      if (enclosingFold && enclosingFold.kind === "fold") {
+        handleExpandFold(enclosingFold.key);
+      }
+
+      const matchingHunk = foldedView.hunks.findIndex(
+        (h) =>
+          targetIdx >= h.startLineIndex &&
+          targetIdx < h.startLineIndex + h.changedLineCount
+      );
+      if (matchingHunk !== -1) {
+        setActiveHunkState({ diffId: activeDiffId, index: matchingHunk });
+      }
+
+      const targetLineKey = diff.lines[targetIdx].key;
+      requestAnimationFrame(() => {
+        const container = diffContainerRef.current;
+        if (!container) return;
+        const el =
+          container.querySelector<HTMLElement>(`[data-diff-line-key="${CSS.escape(targetLineKey)}"]`) ??
+          container.querySelector<HTMLElement>(`[data-diff-hunk-index="0"]`);
+        scrollAndPulseElement(el, "smooth");
+      });
+    });
+  }, [
+    showUnifiedDiff,
+    diff,
+    foldedView,
+    activeDiffId,
+    path,
+    jumpToHunk,
+    handleExpandFold,
+    scrollAndPulseElement,
+  ]);
+
+  // agy-ide 동일 단축키: Alt+Enter 승인 / Alt+Shift+Enter 거절 / Alt+↑·↓ 변경 Hunk 점프
   useEffect(() => {
     if (!pendingChange || viewMode !== "diff") return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!e.altKey || e.key !== "Enter") return;
-      e.preventDefault();
-      if (e.shiftKey) handleReject();
-      else handleApprove(false);
+      if (!e.altKey) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (e.shiftKey) handleReject();
+        else handleApprove(false);
+      } else if (e.key === "ArrowDown" && hunkCount > 0) {
+        e.preventDefault();
+        jumpToHunk(activeHunkIndex + 1, "smooth");
+      } else if (e.key === "ArrowUp" && hunkCount > 0) {
+        e.preventDefault();
+        jumpToHunk(activeHunkIndex - 1, "smooth");
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pendingChange, viewMode, handleApprove, handleReject]);
-
-  const visibleLines = useMemo(() => {
-    if (!diff) return [];
-    if (!changesOnly) return diff.lines;
-    return diff.lines.filter((l) => l.kind !== "context");
-  }, [diff, changesOnly]);
-
-  const showUnifiedDiff = Boolean(pendingChange && diff && viewMode === "diff");
+  }, [pendingChange, viewMode, handleApprove, handleReject, hunkCount, activeHunkIndex, jumpToHunk]);
 
   return (
     <div className="mx-auto w-full max-w-3xl">
-      {pendingChange && diff && (
+      {pendingChange && diff && foldedView && (
         <div
           data-testid="outline-diff-review-bar"
-          className="mb-4 rounded-lg border border-amber-500/40 bg-[#25262b] px-3 py-2 text-[11.5px] text-slate-200 shadow-lg"
+          className="sticky top-0 z-20 mb-4 rounded-lg border border-amber-500/40 bg-[#25262b]/95 px-3 py-2 text-[11.5px] text-slate-200 shadow-lg backdrop-blur-sm"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
@@ -562,6 +808,37 @@ const OutlineDiffAwareCanvas: React.FC<{
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
+              {viewMode === "diff" && hunkCount > 0 && (
+                <div className="inline-flex items-center overflow-hidden rounded border border-white/15 bg-black/25 text-[10.5px]">
+                  <button
+                    type="button"
+                    data-testid="outline-diff-prev-hunk"
+                    onClick={() => jumpToHunk(activeHunkIndex - 1, "smooth")}
+                    title="이전 변경 위치로 이동 (Alt+↑)"
+                    className="px-1 py-0.5 text-slate-300 hover:bg-white/10 hover:text-white"
+                  >
+                    <ChevronUp className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="outline-diff-hunk-counter"
+                    onClick={() => jumpToHunk(activeHunkIndex, "smooth")}
+                    title="현재 변경 위치로 포커스"
+                    className="border-x border-white/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-200 hover:bg-white/10"
+                  >
+                    {activeHunkIndex + 1}/{hunkCount}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="outline-diff-next-hunk"
+                    onClick={() => jumpToHunk(activeHunkIndex + 1, "smooth")}
+                    title="다음 변경 위치로 이동 (Alt+↓)"
+                    className="px-1 py-0.5 text-slate-300 hover:bg-white/10 hover:text-white"
+                  >
+                    <ChevronDown className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
               <div className="inline-flex overflow-hidden rounded border border-white/15 bg-black/20 text-[10.5px]">
                 <button
                   type="button"
@@ -584,13 +861,18 @@ const OutlineDiffAwareCanvas: React.FC<{
                 <button
                   type="button"
                   data-testid="outline-diff-filter-toggle"
-                  onClick={() => setChangesOnly((v) => !v)}
-                  className={`rounded border px-2 py-0.5 text-[10.5px] ${changesOnly
+                  onClick={handleToggleShowAll}
+                  title={
+                    showAllLines
+                      ? "전체 트리 표시 중 — 클릭하여 조상 경로 + 변경 중심으로 접기"
+                      : "조상 경로 + 변경 주변만 표시 중 — 클릭하여 전체 트리 펼치기"
+                  }
+                  className={`rounded border px-2 py-0.5 text-[10.5px] ${!showAllLines
                     ? "border-sky-400/50 bg-sky-500/20 text-sky-200"
                     : "border-white/15 bg-white/5 text-slate-300 hover:bg-white/10"
                     }`}
                 >
-                  {changesOnly ? "변경만" : "전체 트리"}
+                  {showAllLines ? "전체 트리" : "변경 중심"}
                 </button>
               )}
               <button
@@ -657,22 +939,41 @@ const OutlineDiffAwareCanvas: React.FC<{
         </div>
       )}
 
-      {showUnifiedDiff ? (
-        <div data-testid="outline-unified-diff">
+      {showUnifiedDiff && foldedView ? (
+        <div ref={diffContainerRef} data-testid="outline-unified-diff">
           <h1 className="mb-4 text-[22px] font-bold tracking-tight text-[var(--obs-text-normal,#ececec)]">
             {doc.title}
           </h1>
           <div className="space-y-0.5 rounded-lg border border-white/10 bg-[#18191c] p-2.5 font-sans">
-            {visibleLines.length === 0 ? (
+            {foldedView.items.length === 0 ? (
               <p className="px-2 py-4 text-center text-[12px] text-slate-400">
                 표시할 변경 줄이 없습니다.
               </p>
             ) : (
-              visibleLines.map((line) => <OutlineDiffRow key={line.key} line={line} />)
+              foldedView.items.map((item) =>
+                item.kind === "fold" ? (
+                  <OutlineDiffFoldRow
+                    key={item.key}
+                    foldKey={item.key}
+                    hiddenCount={item.hiddenCount}
+                    minDepth={item.minDepth}
+                    previewText={item.previewText}
+                    onExpand={handleExpandFold}
+                  />
+                ) : (
+                  <OutlineDiffRow
+                    key={item.line.key}
+                    line={item.line}
+                    isAncestorContext={item.isAncestorContext}
+                    hunkStartIndex={item.hunkStartIndex}
+                    isHighlighted={highlightedLineKey === item.line.key}
+                  />
+                )
+              )
             )}
           </div>
           <p className="mt-2 text-right text-[10.5px] text-slate-500">
-            단축키: Alt+Enter 승인 · Alt+Shift+Enter 거절
+            단축키: Alt+Enter 승인 · Alt+Shift+Enter 거절 · Alt+↑/↓ 변경 이동
           </p>
         </div>
       ) : (

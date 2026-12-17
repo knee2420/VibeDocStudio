@@ -3,6 +3,7 @@ import { AlertTriangle, Check, ChevronDown, ChevronRight, FolderSync, GitPullReq
 import { useStore } from "zustand";
 
 import type { V2AiWorkspace, V2StagedChange } from "@vibe/ai-vault";
+import { requestOutlineReveal } from "@vibe/outline-sync";
 
 /**
  * AI 변경안(Staged) 검토 + 볼트 FS 트랜잭션(`vf_*`) 1클릭 되돌리기 바.
@@ -42,6 +43,10 @@ export const V2StagedChangesPanel: React.FC<{
   };
 
   const revealTargetOnCanvas = (c: V2StagedChange) => {
+    if (c.targetKind === "outline-patch") {
+      requestOutlineReveal(c.path, c.payload.targetNodeIds[0] ?? "__diff_first__", { zoom: false });
+      return;
+    }
     if (c.targetKind === "asset-blocks") {
       const targetBlockId = c.payload.replaceBlockIds?.[0] ?? c.payload.anchorBlockId;
       if (targetBlockId) {
@@ -194,7 +199,7 @@ export const V2StagedChangesPanel: React.FC<{
                           승인+컴파일
                         </button>
                       )}
-                      {(c.targetKind === "asset-blocks" || (c.targetKind === "style-change" && c.payload.blockPatches.length > 0) || c.targetKind === "slot-html" || c.targetKind === "block-props") && (
+                      {(c.targetKind === "outline-patch" || c.targetKind === "asset-blocks" || (c.targetKind === "style-change" && c.payload.blockPatches.length > 0) || c.targetKind === "slot-html" || c.targetKind === "block-props") && (
                         <button
                           type="button"
                           data-testid="v2-staged-reveal"
